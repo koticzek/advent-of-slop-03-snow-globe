@@ -147,3 +147,22 @@ summary {
   color: #fff;
   font-size: 0.85rem;
 }
+
+.buttons {
+  display: flex;
+  gap: 8px;
+}
+
+button.secondary {
+  background: #3a4560;
+}
+
+button.secondary:hover {
+  background: #4a5775;
+}
+
+.fill {
+  margin: 6px 0 0;
+  color: #9aa6bd;
+  font-size: 0.8rem;
+}

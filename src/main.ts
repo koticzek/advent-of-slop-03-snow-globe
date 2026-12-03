@@ -41,8 +41,12 @@ app.innerHTML = `
     <input id="sigma" type="range" min="0.1" max="1" step="0.05" value="0.45" />
     <label for="count">Particles <output id="countOut"></output></label>
     <input id="count" type="range" min="200" max="${MAX_PARTICLES}" step="100" value="2500" />
-    <label class="check"><input id="keep" type="checkbox" checked /> Keep it falling (landed particles return to the top)</label>
-    <button id="shake" type="button">Shake the globe <kbd>space</kbd></button>
+    <label class="check"><input id="keep" type="checkbox" checked /> Keep it snowing (new flakes fall from the top)</label>
+    <div class="buttons">
+      <button id="shake" type="button">Shake <kbd>space</kbd></button>
+      <button id="clear" type="button" class="secondary">Clear the snow</button>
+    </div>
+    <p id="fill" class="fill"></p>
     <canvas id="chart" width="300" height="170"></canvas>
     <p id="formula" class="formula"></p>
     <details>
@@ -55,6 +59,10 @@ app.innerHTML = `
       <p>Shaking stirs the fluid. Particles relax back to their fall speed with a response time that grows with
       the fall speed, as τ = v<sub>t</sub>/g in the real atmosphere; here it is slowed down to be visible.
       Speeds keep their real ratios, scaled by a common factor.</p>
+      <p>Crystals fall broadside-down while the Reynolds number Re = v·D/ν is below about 10, swing and glide in a
+      zigzag up to about 100, and tumble above that. Millimetre flakes are already in the tumbling range.</p>
+      <p>Landed flakes build up a snow cover. Fresh snow settles into packed snow within about half a minute and
+      loses volume as it compacts. A shake throws the fresh snow back up; packed snow stays. Rain melts it.</p>
     </details>
   </aside>
 `;
@@ -173,6 +181,153 @@ function groundAt(x: number, z: number): number {
   return FLOOR + h * (H_MAX - H_MIN) * M_TO_UNITS * EXAGGERATION;
 }
 
+// ---------- Snow cover ----------
+// Two layers on a grid over the landscape: fresh, loose snow that a shake throws up again,
+// and packed snow it has settled into. Settling compacts it (loses volume).
+const SN = 96;
+const CELL = (2 * R_T) / SN;
+const LOOSE = new Float32Array(SN * SN); // depth, scene units
+const PACKED = new Float32Array(SN * SN);
+const SETTLE_TIME = 25; // s, fresh snow turns into packed
+const COMPACTION = 0.6; // packed volume per unit of fresh volume
+const FLAKE_VOLUME = 3.5e-5; // scene units³ for a 2.5 mm flake, scales with D²
+
+function clampToDisc(x: number, z: number): [number, number] {
+  const r = Math.hypot(x, z);
+  return r > R_T ? [(x * R_T) / r, (z * R_T) / r] : [x, z];
+}
+
+function snowAt(x: number, z: number): number {
+  [x, z] = clampToDisc(x, z);
+  const fx = Math.min(SN - 1.001, Math.max(0, (x + R_T) / CELL - 0.5));
+  const fz = Math.min(SN - 1.001, Math.max(0, (z + R_T) / CELL - 0.5));
+  const i = Math.floor(fx);
+  const j = Math.floor(fz);
+  const tx = fx - i;
+  const tz = fz - j;
+  const c = (a: number, b: number): number => LOOSE[b * SN + a] + PACKED[b * SN + a];
+  return (c(i, j) * (1 - tx) + c(i + 1, j) * tx) * (1 - tz) + (c(i, j + 1) * (1 - tx) + c(i + 1, j + 1) * tx) * tz;
+}
+
+// Highest the snow can reach: just under the glass.
+function ceilingAt(x: number, z: number): number {
+  return Math.sqrt(Math.max(0, (R_IN - 0.02) ** 2 - x * x - z * z));
+}
+
+function surfaceAt(x: number, z: number): number {
+  return Math.min(ceilingAt(x, z), groundAt(x, z) + snowAt(x, z));
+}
+
+// Spread a volume over the 3×3 cells around (x, z). Negative volume takes loose snow away.
+const W3 = [1, 2, 1, 2, 4, 2, 1, 2, 1].map((w) => w / 16);
+function addSnow(x: number, z: number, volume: number): void {
+  [x, z] = clampToDisc(x, z);
+  const ci = Math.floor((x + R_T) / CELL);
+  const cj = Math.floor((z + R_T) / CELL);
+  const dh = volume / (CELL * CELL);
+  for (let b = -1; b <= 1; b++) {
+    for (let a = -1; a <= 1; a++) {
+      const i = Math.min(SN - 1, Math.max(0, ci + a));
+      const j = Math.min(SN - 1, Math.max(0, cj + b));
+      const k = j * SN + i;
+      LOOSE[k] = Math.max(0, LOOSE[k] + dh * W3[(b + 1) * 3 + a + 1]);
+    }
+  }
+}
+
+function looseAt(x: number, z: number): number {
+  [x, z] = clampToDisc(x, z);
+  const i = Math.min(SN - 1, Math.max(0, Math.floor((x + R_T) / CELL)));
+  const j = Math.min(SN - 1, Math.max(0, Math.floor((z + R_T) / CELL)));
+  return LOOSE[j * SN + i];
+}
+
+const SMOOTH = new Float32Array(SN * SN);
+function evolveSnow(dt: number, raining: boolean): void {
+  const settle = 1 - Math.exp(-dt / SETTLE_TIME);
+  const melt = raining ? Math.exp(-dt / 40) : 1;
+  // Loose snow slides a little: diffusion flattens single-cell spikes.
+  for (let j = 0; j < SN; j++) {
+    for (let i = 0; i < SN; i++) {
+      const k = j * SN + i;
+      const n = (i > 0 ? LOOSE[k - 1] : LOOSE[k]) + (i < SN - 1 ? LOOSE[k + 1] : LOOSE[k]);
+      const m = (j > 0 ? LOOSE[k - SN] : LOOSE[k]) + (j < SN - 1 ? LOOSE[k + SN] : LOOSE[k]);
+      SMOOTH[k] = LOOSE[k] + Math.min(0.25, dt * 3) * ((n + m) / 4 - LOOSE[k]);
+    }
+  }
+  for (let k = 0; k < SN * SN; k++) {
+    const moved = SMOOTH[k] * settle;
+    LOOSE[k] = (SMOOTH[k] - moved) * melt;
+    PACKED[k] = (PACKED[k] + moved * COMPACTION) * melt;
+  }
+}
+
+let snowMesh: THREE.Mesh | null = null;
+let snowXZ = new Float32Array(0);
+
+function buildSnowMesh(terrain: THREE.BufferGeometry): void {
+  const geo = new THREE.BufferGeometry();
+  const src = terrain.getAttribute('position');
+  const n = src.count;
+  snowXZ = new Float32Array(2 * n);
+  for (let v = 0; v < n; v++) {
+    snowXZ[2 * v] = src.getX(v);
+    snowXZ[2 * v + 1] = src.getZ(v);
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(3 * n), 3));
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(new Float32Array(4 * n), 4));
+  geo.setIndex(terrain.getIndex());
+  snowMesh = new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, roughness: 0.85, depthWrite: true }),
+  );
+  scene.add(snowMesh);
+  updateSnowMesh();
+}
+
+function updateSnowMesh(): void {
+  if (snowMesh === null) return;
+  const posAttr = snowMesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+  const colAttr = snowMesh.geometry.getAttribute('color') as THREE.BufferAttribute;
+  const pa = posAttr.array as Float32Array;
+  const ca = colAttr.array as Float32Array;
+  const n = snowXZ.length / 2;
+  for (let v = 0; v < n; v++) {
+    const x = snowXZ[2 * v];
+    const z = snowXZ[2 * v + 1];
+    const g = groundAt(x, z);
+    const s = snowAt(x, z);
+    const alpha = Math.min(1, s / 0.006);
+    pa[3 * v] = x;
+    pa[3 * v + 1] = alpha > 0 ? Math.min(ceilingAt(x, z), g + s) + 0.0015 : g - 0.003;
+    pa[3 * v + 2] = z;
+    // Fresh snow is bright white, packed snow a little grey-blue.
+    const loose = looseAt(x, z);
+    const fresh = s > 0 ? Math.min(1, loose / s) : 1;
+    ca[4 * v] = 0.84 + 0.16 * fresh;
+    ca[4 * v + 1] = 0.88 + 0.12 * fresh;
+    ca[4 * v + 2] = 0.96 + 0.04 * fresh;
+    ca[4 * v + 3] = alpha;
+  }
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
+  snowMesh.geometry.computeVertexNormals();
+}
+
+// Share of the globe's air space already filled with snow (by height at the centre region).
+function fillLevel(): number {
+  let sum = 0;
+  let k = 0;
+  for (let a = 0; a < 40; a++) {
+    const t = (a / 40) * Math.PI * 2;
+    const x = Math.cos(t) * 0.4;
+    const z = Math.sin(t) * 0.4;
+    sum += surfaceAt(x, z);
+    k++;
+  }
+  return (sum / k - FLOOR) / (ceilingAt(0.4, 0) - FLOOR);
+}
+
 function buildLandscape(orto: THREE.Texture): void {
   const n = 180;
   const pos: number[] = [];
@@ -205,6 +360,7 @@ function buildLandscape(orto: THREE.Texture): void {
   orto.colorSpace = THREE.SRGBColorSpace;
   orto.anisotropy = renderer.capabilities.getMaxAnisotropy();
   scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: orto, roughness: 0.95 })));
+  buildSnowMesh(geo);
 
   // Side wall of the landscape block.
   const m = 256;
@@ -325,6 +481,8 @@ const VT = new Float32Array(MAX_PARTICLES); // terminal speed, m/s
 const PHASE = new Float32Array(MAX_PARTICLES);
 const YAW = new Float32Array(MAX_PARTICLES);
 const LANDED = new Float32Array(MAX_PARTICLES); // time since landing, 0 = in the air
+const HIDDEN = new Uint8Array(MAX_PARTICLES); // 1 = part of the snow cover, waits for a shake
+const TILT = new Float32Array(MAX_PARTICLES); // tumbling angle
 
 let info: HabitInfo = habitAt(-14);
 let count = 0;
@@ -337,29 +495,37 @@ function drawSize(i: number): void {
   VT[i] = fallSpeed(info, D[i]);
 }
 
-// Random point in the air: inside the glass and above the ground.
+// Random point in the air: inside the glass and above the snow surface.
 function placeInAir(i: number, yMin: number): void {
-  for (;;) {
+  for (let attempt = 0; attempt < 400; attempt++) {
     const x = (Math.random() * 2 - 1) * R_IN;
     const y = yMin + Math.random() * (R_IN - yMin);
     const z = (Math.random() * 2 - 1) * R_IN;
-    if (x * x + y * y + z * z < (R_IN - 0.03) ** 2 && y > groundAt(x, z) + 0.05) {
-      P[3 * i] = x;
-      P[3 * i + 1] = y;
-      P[3 * i + 2] = z;
-      V[3 * i] = 0;
-      V[3 * i + 1] = -VT[i] * SPEED_SCALE;
-      V[3 * i + 2] = 0;
-      LANDED[i] = 0;
+    if (x * x + y * y + z * z < (R_IN - 0.03) ** 2 && y > surfaceAt(x, z) + 0.05) {
+      setAir(i, x, y, z);
       return;
     }
   }
+  // The globe is (nearly) full: keep the particle out of sight until it is cleared.
+  HIDDEN[i] = 1;
+}
+
+function setAir(i: number, x: number, y: number, z: number): void {
+  P[3 * i] = x;
+  P[3 * i + 1] = y;
+  P[3 * i + 2] = z;
+  V[3 * i] = 0;
+  V[3 * i + 1] = -VT[i] * SPEED_SCALE;
+  V[3 * i + 2] = 0;
+  LANDED[i] = 0;
+  HIDDEN[i] = 0;
 }
 
 function initParticle(i: number): void {
   drawSize(i);
   PHASE[i] = Math.random() * Math.PI * 2;
   YAW[i] = Math.random() * Math.PI * 2;
+  TILT[i] = Math.random() * Math.PI * 2;
   placeInAir(i, FLOOR);
 }
 
@@ -369,17 +535,44 @@ function setCount(n: number): void {
   particles.count = n;
 }
 
+const flakeVolume = (d: number): number => FLAKE_VOLUME * (d / 2.5) ** 2;
+
+// Shaking stirs the fluid and throws loose snow back up. Packed snow stays put.
 function shake(): void {
   stir = 1.4;
+  const snowing = info.habit !== 'drop';
   for (let i = 0; i < count; i++) {
-    V[3 * i] += (Math.random() - 0.5) * 1.2;
-    V[3 * i + 1] += 0.4 + Math.random() * 1.1;
-    V[3 * i + 2] += (Math.random() - 0.5) * 1.2;
-    if (LANDED[i] > 0) {
-      LANDED[i] = 0;
-      P[3 * i + 1] += 0.02;
+    const k = 3 * i;
+    if (LANDED[i] > 0 || HIDDEN[i] === 1 || (snowing && keepIn.checked && Math.random() < 0.35)) {
+      // Pick up this particle from a spot that still has loose snow, if there is one.
+      let lifted = false;
+      if (snowing) {
+        for (let attempt = 0; attempt < 6 && !lifted; attempt++) {
+          const t = Math.random() * Math.PI * 2;
+          const r = R_T * Math.sqrt(Math.random());
+          const x = Math.cos(t) * r;
+          const z = Math.sin(t) * r;
+          const vol = flakeVolume(D[i]);
+          if (looseAt(x, z) * CELL * CELL > vol) {
+            addSnow(x, z, -vol);
+            setAir(i, x, surfaceAt(x, z) + 0.01, z);
+            lifted = true;
+          }
+        }
+      }
+      if (!lifted && (LANDED[i] > 0 || HIDDEN[i] === 1)) continue;
     }
+    V[k] += (Math.random() - 0.5) * 1.2;
+    V[k + 1] += 0.4 + Math.random() * 1.1;
+    V[k + 2] += (Math.random() - 0.5) * 1.2;
   }
+}
+
+function clearSnow(): void {
+  LOOSE.fill(0);
+  PACKED.fill(0);
+  for (let i = 0; i < count; i++) if (LANDED[i] > 0 || HIDDEN[i] === 1) placeInAir(i, 0.2);
+  updateSnowMesh();
 }
 
 // Fluid stirred by shaking: rotation about the vertical axis plus an overturning ring,
@@ -392,6 +585,9 @@ function flow(x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector
   return out.set(-z * stir * 1.3 + (radial * x) / rr, up, x * stir * 1.3 + (radial * z) / rr);
 }
 
+// Reynolds number of a falling particle in air (ν ≈ 1.4e-5 m²/s near −10 °C).
+const reynolds = (d: number, v: number): number => (v * d * 1e-3) / 1.4e-5;
+
 // ---------- Simulation step ----------
 const tmp = new THREE.Vector3();
 const m4 = new THREE.Matrix4();
@@ -399,33 +595,50 @@ const q = new THREE.Quaternion();
 const euler = new THREE.Euler();
 const pos = new THREE.Vector3();
 const scl = new THREE.Vector3();
+const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function step(dt: number, time: number): void {
   stir *= Math.exp(-dt / 2.5);
   const isDrop = info.habit === 'drop';
-  const planar = info.habit === 'plate' || info.habit === 'sectored' || info.habit === 'dendrite';
   const keep = keepIn.checked;
   const size = isDrop ? SIZE_SCALE.drop : SIZE_SCALE.snow;
 
   for (let i = 0; i < count; i++) {
     const k = 3 * i;
+    if (HIDDEN[i] === 1) {
+      particles.setMatrixAt(i, ZERO);
+      continue;
+    }
     const half = (D[i] * size) / 2;
+    const re = reynolds(D[i], VT[i]);
+    // Planar crystals and columns: steady below Re ≈ 10, swinging and gliding up to ≈ 100, tumbling above.
+    const swing = re < 10 ? 0.05 : re < 100 ? 0.05 + (0.55 * (re - 10)) / 90 : 0.6;
+    const tumbling = re >= 100;
 
     if (LANDED[i] > 0) {
       LANDED[i] += dt;
-      const wait = isDrop ? 0.15 : 6;
-      if (keep && LANDED[i] > wait) {
+      if (isDrop) {
+        if (LANDED[i] > 0.15) placeInAir(i, 0.55);
+      } else if (LANDED[i] > 1.5) {
+        // The flake becomes part of the snow cover.
+        addSnow(P[k], P[k + 2], flakeVolume(D[i]));
         drawSize(i);
-        placeInAir(i, 0.55);
+        if (keep) placeInAir(i, 0.55);
+        else HIDDEN[i] = 1;
+        if (HIDDEN[i] === 1) {
+          particles.setMatrixAt(i, ZERO);
+          continue;
+        }
       }
     } else {
       // Relax towards flow + terminal fall. Real τ = v_t / g; slowed down for display.
       flow(P[k], P[k + 1], P[k + 2], tmp);
       tmp.y -= VT[i] * SPEED_SCALE;
-      if (planar) {
-        // Planar crystals glide and flutter sideways.
-        tmp.x += Math.sin(time * 1.7 + PHASE[i]) * 0.04;
-        tmp.z += Math.cos(time * 1.3 + PHASE[i]) * 0.04;
+      if (!isDrop) {
+        // Swinging crystals glide sideways in a zigzag.
+        const glide = swing * VT[i] * SPEED_SCALE * 0.5;
+        tmp.x += Math.sin(time * 2.4 + PHASE[i]) * glide;
+        tmp.z += Math.cos(time * 1.9 + PHASE[i]) * glide;
       }
       const tau = Math.min(2, 0.3 + 0.25 * VT[i]);
       const a = Math.min(1, dt / tau);
@@ -454,8 +667,8 @@ function step(dt: number, time: number): void {
         }
       }
 
-      // Ground: the particle lands when it gets there.
-      const g = groundAt(P[k], P[k + 2]);
+      // Ground or snow surface: the particle lands when it gets there.
+      const g = surfaceAt(P[k], P[k + 2]);
       if (P[k + 1] < g + half * 0.3) {
         P[k + 1] = g + (isDrop ? half * 0.3 : 0.003);
         V[k] = 0;
@@ -473,9 +686,18 @@ function step(dt: number, time: number): void {
       if (LANDED[i] > 0) scl.multiplyScalar(Math.max(0.001, 1 - LANDED[i] / 0.15));
     } else {
       const air = LANDED[i] === 0;
-      const wobble = air ? 0.25 + Math.min(1.2, stir) : 0;
-      if (air) YAW[i] += dt * (0.6 + stir * 3) * (i % 2 === 0 ? 1 : -1);
-      euler.set(Math.sin(time * 2.1 + PHASE[i]) * wobble, YAW[i], Math.cos(time * 1.7 + PHASE[i]) * wobble);
+      if (air) {
+        YAW[i] += dt * (0.4 + stir * 3) * (i % 2 === 0 ? 1 : -1);
+        const amp = Math.min(1.2, swing + stir * 0.8);
+        if (tumbling || stir > 0.5) {
+          TILT[i] += dt * (1.5 + Math.min(3, (re - 100) / 100) + stir * 4);
+          euler.set(TILT[i], YAW[i], Math.sin(time * 1.3 + PHASE[i]) * 0.3);
+        } else {
+          euler.set(Math.sin(time * 2.4 + PHASE[i]) * amp, YAW[i], Math.cos(time * 1.9 + PHASE[i]) * amp);
+        }
+      } else {
+        euler.set(0, YAW[i], 0);
+      }
       q.setFromEuler(euler);
       scl.set(d, d, d);
     }
@@ -595,7 +817,7 @@ tempIn.addEventListener('input', () => {
     particles.geometry = shapes[info.habit];
     particles.material = info.habit === 'drop' ? dropMaterial : snowMaterial;
     resampleAll();
-    if (meltOrFreeze) for (let i = 0; i < count; i++) if (LANDED[i] > 0) placeInAir(i, 0.55);
+    if (meltOrFreeze) for (let i = 0; i < count; i++) if (LANDED[i] > 0 || HIDDEN[i] === 1) placeInAir(i, 0.55);
   }
   updateLabels();
   drawChart();
@@ -613,6 +835,7 @@ countIn.addEventListener('input', () => {
   drawChart();
 });
 $('shake').addEventListener('click', shake);
+$('clear').addEventListener('click', clearSnow);
 window.addEventListener('keydown', (e) => {
   if (e.code === 'Space' && !(e.target instanceof HTMLInputElement)) {
     e.preventDefault();
@@ -646,9 +869,20 @@ async function start(): Promise<void> {
 
   const clock = new THREE.Clock();
   let chartTimer = 0;
+  let snowTimer = 0;
+  const fillOut = $('fill');
   renderer.setAnimationLoop(() => {
     const dt = Math.min(0.05, clock.getDelta());
     step(dt, clock.elapsedTime);
+    snowTimer += dt;
+    if (snowTimer > 0.15) {
+      evolveSnow(snowTimer, info.habit === 'drop');
+      updateSnowMesh();
+      const level = fillLevel();
+      fillOut.textContent =
+        level > 0.85 ? 'The globe is full of snow. Clear it to start again.' : `Snow cover: ${Math.round(level * 100)}% of the way up`;
+      snowTimer = 0;
+    }
     chartTimer += dt;
     if (chartTimer > 1) {
       chartTimer = 0;
