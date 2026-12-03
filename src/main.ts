@@ -141,13 +141,15 @@ const glass = new THREE.Mesh(
   new THREE.SphereGeometry(1, 96, 64),
   new THREE.MeshPhysicalMaterial({
     color: '#ffffff',
+    // Clear and sharp: no roughness (it blurs what is behind), thin, weak reflections.
     transmission: 1,
-    roughness: 0.03,
-    thickness: 0.06,
+    roughness: 0,
+    thickness: 0.02,
     ior: 1.45,
-    clearcoat: 1,
-    clearcoatRoughness: 0.02,
-    envMapIntensity: 1.2,
+    specularIntensity: 0.6,
+    clearcoat: 0.4,
+    clearcoatRoughness: 0,
+    envMapIntensity: 0.5,
   }),
 );
 glass.renderOrder = 2;
