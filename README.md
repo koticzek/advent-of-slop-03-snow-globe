@@ -8,14 +8,16 @@ draped over it. The snow follows measured cloud microphysics rather than random 
 
 ## What is physical
 
-**Size distribution.** Particle diameters D are drawn from a lognormal distribution, the usual model for snowflake and
-raindrop sizes. The median D₀ and the spread σ of ln D are set with sliders, and a live histogram shows the particles
+**Size distribution.** Particle diameters D are drawn from a lognormal distribution, one of the forms used for
+precipitation size spectra (exponential and gamma distributions are more common). The median D₀ and the spread σ of ln D are set with sliders, and a live histogram shows the particles
 currently in the globe.
 
 **Fall speed.** Every particle falls at the terminal velocity for its size and type:
 
-- snow, v = a·Dᵇ with D in mm and v in m/s, from the observations of Locatelli and Hobbs (1974):
-  dendrites a = 0.80, b = 0.16; plates (side planes) a = 0.82, b = 0.12; columns and needles a = 0.69, b = 0.41;
+- snow, v = a·Dᵇ with D (maximum dimension) in mm and v in m/s, from Table 1 of Locatelli and Hobbs (1974). These
+  relations were measured for aggregates and are applied here to the closest habit: aggregates of unrimed dendrites
+  a = 0.8, b = 0.16 (for dendrites); aggregates of unrimed side planes a = 0.82, b = 0.12 (for plates); aggregates
+  of unrimed assemblages of plates, side planes, bullets and columns a = 0.69, b = 0.41 (for columns and needles);
 - rain, v = 9.65 − 10.3·exp(−0.6·D), the fit of Atlas, Srivastava and Sekhon (1973).
 
 **Crystal habit from temperature.** The temperature slider picks the shape from the Nakaya diagram
@@ -25,16 +27,17 @@ rain.
 
 **Drop shape.** Large raindrops are flattened, with axis ratio 1.03 − 0.062·D (Pruppacher and Beard 1970).
 
-**How crystals fall.** Orientation depends on the Reynolds number Re = v·D/ν: below about 10 a crystal falls
-broadside-down, between 10 and 100 it swings and glides in a zigzag, above 100 it tumbles. Millimetre flakes are already
-in the tumbling range.
+**How crystals fall.** Orientation depends on the Reynolds number Re = v·D/ν: at low Re a crystal falls
+broadside-down, at higher Re it starts to swing and glide, and at still higher Re it tumbles. The thresholds used here
+(10 and 100) are a simplification chosen for the display, not values from a single study.
 
 **Response to shaking.** After a shake, particles relax back to terminal fall with a response time that grows with
 the fall speed, as τ = v_t/g. The stirred fluid is an ABC (Arnold–Beltrami–Childress) flow: divergence-free and
 chaotic, decaying with time.
 
 **Snow cover.** Landed flakes build up a cover in two layers. Fresh snow settles within about half a minute into packed
-snow and loses about 40% of its volume. Loose snow slides wherever it is steeper than the angle of repose (35°). A shake
+snow and loses about 40% of its volume (display values; real snow settles over hours to days). Loose snow slides
+wherever it is steeper than an angle of repose of 35°, a typical value for dry snow. A shake
 throws fresh snow back into the fluid; packed snow stays. Rain melts the cover.
 
 **Gravity.** Dragging turns the globe while gravity keeps pointing down the screen. Flakes fall towards the new
@@ -43,8 +46,8 @@ throws fresh snow back into the fluid; packed snow stays. Rain melts the cover.
 ## What is scaled
 
 - A 3 mm flake is drawn at about 1/60 of the globe's diameter, so the flakes have their real size for a globe of about
-  18 cm. The landscape is a model at roughly 1:13 000 with relief exaggerated four times, as in a real snow globe.
-- Time runs about 50 times slower than in air, the job glycerine does in a real globe. All fall speeds keep their real
+  18 cm. The landscape is a model at roughly 1:16 000 with relief exaggerated four times, as in a real snow globe.
+- Time runs about 90 times slower than in air, the job glycerine does in a real globe. All fall speeds keep their real
   ratios.
 - The response time τ is slowed in the same spirit so the swirl stays visible.
 
