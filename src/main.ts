@@ -702,7 +702,7 @@ function takeFree(): number {
 function giveBack(i: number): void {
   FREE[freeTop++] = i;
 }
-let stir = 0.7; // strength of the flow set up by shaking, scene units/s
+let stir = 0; // strength of the flow set up by shaking or turning, scene units/s; calm at the start
 
 function drawSize(i: number): void {
   const median = Number(medianIn.value);
@@ -1224,6 +1224,7 @@ canvas.addEventListener('pointermove', (e) => {
   globe.quaternion.premultiply(qTurn);
   qTurn.setFromAxisAngle(camRight, dy * 0.008);
   globe.quaternion.premultiply(qTurn);
+  if (stir < 0.05) newTurbulence(); // a fresh, random swirl for each new turn
   stir = Math.min(1.4, stir + Math.hypot(dx, dy) * 0.004);
 });
 $('upright').addEventListener('click', () => (uprighting = true));
