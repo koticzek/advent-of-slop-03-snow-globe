@@ -20,7 +20,7 @@ const M_TO_UNITS = R_T / HALF_WIDTH_M;
 // ---------- Display scaling ----------
 const SPEED_SCALE = 0.12; // scene units per second for 1 m/s of real fall speed
 const SIZE_SCALE = { snow: 0.011, drop: 0.014 }; // scene units per mm of diameter
-const MAX_PARTICLES = 5000;
+const MAX_PARTICLES = 12000; // pool shared by falling snow and snow thrown up from the ground
 
 const asset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
 
@@ -37,8 +37,8 @@ app.innerHTML = `
     <input id="median" type="range" min="0.2" max="4" step="0.1" value="1.5" />
     <label for="sigma">Spread σ of ln D <output id="sigmaOut"></output></label>
     <input id="sigma" type="range" min="0.1" max="0.6" step="0.05" value="0.3" />
-    <label for="count">Particles <output id="countOut"></output></label>
-    <input id="count" type="range" min="200" max="${MAX_PARTICLES}" step="100" value="2500" />
+    <label for="count">Snowfall (flakes in the air) <output id="countOut"></output></label>
+    <input id="count" type="range" min="200" max="4000" step="100" value="2000" />
     <label class="check"><input id="keep" type="checkbox" checked /> Keep it snowing (new flakes fall from the top)</label>
     <div class="buttons">
       <button id="shake" type="button">Shake <kbd>space</kbd></button>
@@ -667,7 +667,7 @@ const particles = new THREE.InstancedMesh(shapes.dendrite, snowMaterial, MAX_PAR
 particles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 particles.frustumCulled = false;
 particles.castShadow = true;
-particles.count = 0;
+particles.count = MAX_PARTICLES;
 globe.add(particles);
 
 // ---------- Particle state ----------
@@ -683,7 +683,25 @@ const TILT = new Float32Array(MAX_PARTICLES); // tumbling angle
 const ON_GLASS = new Uint8Array(MAX_PARTICLES); // 1 = resting on the inside of the glass
 
 let info: HabitInfo = habitAt(-14);
-let count = 0;
+const count = MAX_PARTICLES;
+let target = 0; // flakes in the air at steady snowfall
+let spawnDebt = 0;
+// Free particles (hidden, not in use), kept on a stack.
+const FREE = new Int32Array(MAX_PARTICLES);
+let freeTop = 0;
+function hide(i: number): void {
+  if (HIDDEN[i] === 1) return;
+  HIDDEN[i] = 1;
+  LANDED[i] = 0;
+  ON_GLASS[i] = 0;
+  FREE[freeTop++] = i;
+}
+function takeFree(): number {
+  return freeTop > 0 ? FREE[--freeTop] : -1;
+}
+function giveBack(i: number): void {
+  FREE[freeTop++] = i;
+}
 let stir = 0.7; // strength of the flow set up by shaking, scene units/s
 
 function drawSize(i: number): void {
@@ -736,8 +754,9 @@ function placeInAir(i: number, upMin: number): void {
       return;
     }
   }
-  // The globe is (nearly) full: keep the particle out of sight until it is cleared.
-  HIDDEN[i] = 1;
+  // The globe is (nearly) full: no room for this particle.
+  if (HIDDEN[i] === 0) hide(i);
+  else giveBack(i);
 }
 
 function setAir(i: number, x: number, y: number, z: number): void {
@@ -752,18 +771,46 @@ function setAir(i: number, x: number, y: number, z: number): void {
   ON_GLASS[i] = 0;
 }
 
-function initParticle(i: number): void {
-  drawSize(i);
-  PHASE[i] = Math.random() * Math.PI * 2;
-  YAW[i] = Math.random() * Math.PI * 2;
-  TILT[i] = Math.random() * Math.PI * 2;
-  placeInAir(i, FLOOR);
+function initPool(): void {
+  for (let i = MAX_PARTICLES - 1; i >= 0; i--) {
+    drawSize(i);
+    PHASE[i] = Math.random() * Math.PI * 2;
+    YAW[i] = Math.random() * Math.PI * 2;
+    TILT[i] = Math.random() * Math.PI * 2;
+    HIDDEN[i] = 1;
+    FREE[freeTop++] = i;
+  }
 }
 
+// Start with the globe already full of falling snow at the chosen intensity.
 function setCount(n: number): void {
-  for (let i = count; i < n; i++) initParticle(i);
-  count = n;
-  particles.count = n;
+  const first = target === 0;
+  target = n;
+  if (!first) return;
+  for (let k = 0; k < n; k++) {
+    const i = takeFree();
+    if (i < 0) break;
+    drawSize(i);
+    placeInAir(i, FLOOR);
+  }
+}
+
+// New flakes enter at the top at a steady rate: the target number divided by the time to fall through the globe.
+function spawn(dt: number): void {
+  if (!keepIn.checked) {
+    spawnDebt = 0;
+    return;
+  }
+  const v = Math.max(0.05, fallSpeed(info, Number(medianIn.value))) * SPEED_SCALE;
+  const fallTime = 1.0 / v;
+  spawnDebt = Math.min(200, spawnDebt + (target / fallTime) * dt);
+  while (spawnDebt >= 1) {
+    const i = takeFree();
+    if (i < 0) break;
+    drawSize(i);
+    placeInAir(i, 0.55);
+    spawnDebt -= 1;
+  }
 }
 
 const flakeVolume = (d: number): number => FLAKE_VOLUME * (d / 2.5) ** 2;
@@ -810,18 +857,13 @@ function flow(x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector
 function shake(): void {
   stir = 1.4;
   newTurbulence();
-  const snowing = info.habit !== 'drop';
+  // Throw up fresh snow from the ground with free particles, so the snowfall itself goes on.
+  if (info.habit !== 'drop') liftMany(1500);
   for (let i = 0; i < count; i++) {
     const k = 3 * i;
-    const resting = LANDED[i] > 0 || HIDDEN[i] === 1;
-    if (resting || (snowing && keepIn.checked && Math.random() < 0.35)) {
-      const lifted = snowing && liftLooseSnow(i);
-      if (!lifted && resting) {
-        if (ON_GLASS[i] === 1) ON_GLASS[i] = 0;
-        else continue;
-      }
-    }
+    if (HIDDEN[i] === 1) continue;
     LANDED[i] = 0;
+    ON_GLASS[i] = 0;
     const kick = 0.5 + Math.random() * 0.8;
     V[k] += (Math.random() - 0.5) * 1.4 + UP.x * kick;
     V[k + 1] += (Math.random() - 0.5) * 1.4 + UP.y * kick;
@@ -829,10 +871,24 @@ function shake(): void {
   }
 }
 
+// Lift up to n flakes' worth of loose snow into the fluid, using free particles.
+function liftMany(n: number): void {
+  let misses = 0;
+  for (let k = 0; k < n && misses < 20; k++) {
+    const i = takeFree();
+    if (i < 0) return;
+    drawSize(i);
+    if (!liftLooseSnow(i)) {
+      giveBack(i);
+      misses++;
+    }
+  }
+}
+
 function clearSnow(): void {
   LOOSE.fill(0);
   PACKED.fill(0);
-  for (let i = 0; i < count; i++) if (LANDED[i] > 0 || HIDDEN[i] === 1) placeInAir(i, 0.2);
+  for (let i = 0; i < count; i++) if (LANDED[i] > 0 && HIDDEN[i] === 0) hide(i);
   updateSnowMesh();
 }
 
@@ -841,17 +897,7 @@ const REPOSE_COS = Math.cos((35 * Math.PI) / 180);
 function shedSnow(dt: number): void {
   if (UP.y > REPOSE_COS || info.habit === 'drop') return;
   const rate = Math.min(1, (REPOSE_COS - UP.y) / REPOSE_COS);
-  let todo = Math.ceil(rate * 500 * dt);
-  // Use particles that are resting first, then some of those in the air.
-  for (let pass = 0; pass < 2 && todo > 0; pass++) {
-    for (let n = 0; n < count && todo > 0; n++) {
-      const i = Math.floor(Math.random() * count);
-      const resting = HIDDEN[i] === 1 || (LANDED[i] > 0 && ON_GLASS[i] === 0);
-      if (pass === 0 ? !resting : resting) continue;
-      if (liftLooseSnow(i)) todo--;
-      else return;
-    }
-  }
+  liftMany(Math.ceil(rate * 500 * dt));
 }
 
 // Reynolds number of a falling particle in air (ν ≈ 1.4e-5 m²/s near −10 °C).
@@ -870,8 +916,8 @@ function step(dt: number, time: number): void {
   stir *= Math.exp(-dt / 2.5);
   updateGravity();
   shedSnow(dt);
+  spawn(dt);
   const isDrop = info.habit === 'drop';
-  const keep = keepIn.checked;
   const size = isDrop ? SIZE_SCALE.drop : SIZE_SCALE.snow;
 
   for (let i = 0; i < count; i++) {
@@ -913,18 +959,12 @@ function step(dt: number, time: number): void {
       }
     } else if (LANDED[i] > 0) {
       LANDED[i] += dt;
-      if (isDrop) {
-        if (LANDED[i] > 0.15) placeInAir(i, 0.55);
-      } else if (LANDED[i] > 1.5) {
-        // The flake becomes part of the snow cover.
-        addSnow(P[k], P[k + 2], flakeVolume(D[i]));
-        drawSize(i);
-        if (keep) placeInAir(i, 0.55);
-        else HIDDEN[i] = 1;
-        if (HIDDEN[i] === 1) {
-          particles.setMatrixAt(i, ZERO);
-          continue;
-        }
+      if (isDrop ? LANDED[i] > 0.15 : LANDED[i] > 1.5) {
+        // A drop soaks in; a flake becomes part of the snow cover. Either way the particle is free again.
+        if (!isDrop) addSnow(P[k], P[k + 2], flakeVolume(D[i]));
+        hide(i);
+        particles.setMatrixAt(i, ZERO);
+        continue;
       }
     } else {
       // Relax towards flow + terminal fall along gravity. Real τ = v_t / g; slowed down for display.
@@ -1041,6 +1081,7 @@ function drawChart(): void {
   const bins = 28;
   const hist = new Array<number>(bins).fill(0);
   for (let i = 0; i < count; i++) {
+    if (HIDDEN[i] === 1) continue;
     const b = Math.floor((D[i] / dMax) * bins);
     if (b >= 0 && b < bins) hist[b]++;
   }
@@ -1127,7 +1168,7 @@ tempIn.addEventListener('input', () => {
     particles.geometry = shapes[info.habit];
     particles.material = info.habit === 'drop' ? dropMaterial : snowMaterial;
     resampleAll();
-    if (meltOrFreeze) for (let i = 0; i < count; i++) if (LANDED[i] > 0 || HIDDEN[i] === 1) placeInAir(i, 0.55);
+    if (meltOrFreeze) for (let i = 0; i < count; i++) if (LANDED[i] > 0) hide(i);
   }
   updateLabels();
   drawChart();
@@ -1206,6 +1247,7 @@ async function start(): Promise<void> {
   buildLandscape(orto);
   info = habitAt(Number(tempIn.value));
   particles.geometry = shapes[info.habit];
+  initPool();
   setCount(Number(countIn.value));
   updateLabels();
   drawChart();

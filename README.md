@@ -50,7 +50,8 @@ throws fresh snow back into the fluid; packed snow stays. Rain melts the cover.
 
 ## Controls
 
-- Temperature, median diameter D₀, spread σ and number of particles: sliders in the panel.
+- Temperature, median diameter D₀, spread σ and snowfall intensity (flakes in the air): sliders in the panel. New
+  flakes enter at the top at a steady rate, whatever is happening in the globe.
 - Shake: button, space bar or double-click.
 - Turn the globe: drag. Zoom: scroll. "Stand it upright" returns it to vertical.
 - "Clear the snow" empties the cover. "Keep it snowing" switches between continuous snowfall and a classic globe that
