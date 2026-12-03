@@ -388,8 +388,13 @@ const snowCoverMaterial = new THREE.MeshStandardMaterial({
   side: THREE.DoubleSide,
 });
 // Bluish, so the cover stands apart from the white falling flakes. Packed snow is a deeper blue.
-const FRESH_RGB = [0.74, 0.84, 0.98];
-const PACKED_RGB = [0.55, 0.67, 0.88];
+// Colours given as on screen (sRGB) and converted to the linear values vertex colours use.
+const toLinear = (hex: string): number[] => {
+  const c = new THREE.Color().setStyle(hex, THREE.SRGBColorSpace);
+  return [c.r, c.g, c.b];
+};
+const FRESH_RGB = toLinear('#8fb4ec');
+const PACKED_RGB = toLinear('#2f4f8f');
 let snowXZ = new Float32Array(0);
 
 function buildSnowMesh(terrain: THREE.BufferGeometry): void {
@@ -447,7 +452,8 @@ function updateSnowMesh(): void {
     pa[3 * v + 2] = z;
     // Fresh snow is bright white, packed snow a little grey-blue.
     const loose = looseAt(x, z);
-    const fresh = s > 0 ? Math.min(1, loose / s) : 1;
+    // Any fresh layer on top shows light blue; bare packed snow shows dark blue.
+    const fresh = Math.min(1, loose / 0.003);
     ca[4 * v] = PACKED_RGB[0] + (FRESH_RGB[0] - PACKED_RGB[0]) * fresh;
     ca[4 * v + 1] = PACKED_RGB[1] + (FRESH_RGB[1] - PACKED_RGB[1]) * fresh;
     ca[4 * v + 2] = PACKED_RGB[2] + (FRESH_RGB[2] - PACKED_RGB[2]) * fresh;
