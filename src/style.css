@@ -169,3 +169,31 @@ button.secondary:hover {
   color: #9aa6bd;
   font-size: 0.8rem;
 }
+
+#spin {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 14px;
+}
+
+#spin button {
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 50%;
+  background: rgba(58, 69, 96, 0.85);
+  font-size: 1.2rem;
+}
+
+#spin button:hover {
+  background: #785ef0;
+}
+
+@media (max-width: 720px) {
+  #spin {
+    bottom: calc(42% + 12px);
+  }
+}

@@ -29,6 +29,10 @@ const app = document.querySelector<HTMLElement>('#app');
 if (app === null) throw new Error('Missing #app in index.html');
 app.innerHTML = `
   <canvas id="scene"></canvas>
+  <div id="spin">
+    <button id="spinLeft" type="button" aria-label="Turn the globe left">◀</button>
+    <button id="spinRight" type="button" aria-label="Turn the globe right">▶</button>
+  </div>
   <aside id="panel">
     <label for="temp">Temperature <output id="tempOut"></output></label>
     <input id="temp" type="range" min="-30" max="10" step="0.5" value="-14" />
@@ -1228,6 +1232,20 @@ canvas.addEventListener('pointermove', (e) => {
   stir = Math.min(1.4, stir + Math.hypot(dx, dy) * 0.004);
 });
 $('upright').addEventListener('click', () => (uprighting = true));
+
+// Arrows turn the globe about the vertical, to look at it from another side. Gravity is unchanged.
+let spinLeft = 0; // radians still to turn
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const spinBy = (angle: number): void => {
+  spinLeft += angle;
+};
+$('spinLeft').addEventListener('click', () => spinBy(-Math.PI / 4));
+$('spinRight').addEventListener('click', () => spinBy(Math.PI / 4));
+window.addEventListener('keydown', (e) => {
+  if (e.target instanceof HTMLInputElement) return;
+  if (e.code === 'ArrowLeft') spinBy(-Math.PI / 4);
+  if (e.code === 'ArrowRight') spinBy(Math.PI / 4);
+});
 const IDENTITY = new THREE.Quaternion();
 
 function resize(): void {
@@ -1266,6 +1284,13 @@ async function start(): Promise<void> {
         globe.quaternion.identity();
         uprighting = false;
       }
+    }
+    if (spinLeft !== 0) {
+      const d = Math.sign(spinLeft) * Math.min(Math.abs(spinLeft), dt * 2.5);
+      qTurn.setFromAxisAngle(WORLD_UP, d);
+      globe.quaternion.premultiply(qTurn);
+      spinLeft -= d;
+      if (Math.abs(spinLeft) < 1e-4) spinLeft = 0;
     }
     step(dt, clock.elapsedTime);
     snowTimer += dt;
