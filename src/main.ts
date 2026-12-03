@@ -279,7 +279,8 @@ function buildSnowMesh(terrain: THREE.BufferGeometry): void {
   geo.setIndex(terrain.getIndex());
   snowMesh = new THREE.Mesh(
     geo,
-    new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, roughness: 0.85, depthWrite: true }),
+    // Opaque with a cut-out edge: transparent objects would not show through the transmissive glass.
+    new THREE.MeshStandardMaterial({ vertexColors: true, alphaTest: 0.5, roughness: 0.85 }),
   );
   scene.add(snowMesh);
   updateSnowMesh();
@@ -297,7 +298,7 @@ function updateSnowMesh(): void {
     const z = snowXZ[2 * v + 1];
     const g = groundAt(x, z);
     const s = snowAt(x, z);
-    const alpha = Math.min(1, s / 0.006);
+    const alpha = Math.min(1, s / 0.002);
     pa[3 * v] = x;
     pa[3 * v + 1] = alpha > 0 ? Math.min(ceilingAt(x, z), g + s) + 0.0015 : g - 0.003;
     pa[3 * v + 2] = z;
@@ -459,12 +460,11 @@ const snowMaterial = new THREE.MeshStandardMaterial({
   emissiveIntensity: 0.3,
   roughness: 0.35,
 });
+// Opaque: transparent objects would not show through the transmissive glass.
 const dropMaterial = new THREE.MeshStandardMaterial({
-  color: '#c4dcff',
-  transparent: true,
-  opacity: 0.7,
+  color: '#b9d3fa',
   roughness: 0.05,
-  metalness: 0.2,
+  metalness: 0.3,
 });
 
 const particles = new THREE.InstancedMesh(shapes.dendrite, snowMaterial, MAX_PARTICLES);
