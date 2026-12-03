@@ -1,35 +1,99 @@
-# Snow globe: Nowa Kaletka
+# Snow globe: cloud physics in a glass sphere
 
-Day 3 of [Advent of AI Slop](https://advent-of-slop.quesma.com), "Snow globe". Live page:
-https://koticzek.github.io/advent-of-slop-03-snow-globe/
+**Live:** https://koticzek.github.io/advent-of-slop-03-snow-globe/
 
-A glass snow globe holding the real landscape around Nowa Kaletka in Warmia, Poland: a 2.4 km square of aerial
-photo laid over the terrain (relief exaggerated four times). The particles inside follow cloud physics:
+An interactive snow globe built for day 3 of [Advent of AI Slop](https://advent-of-slop.quesma.com) ("Snow globe").
+Inside the glass is a real landscape: a 2.4 km square around Nowa Kaletka in Warmia, Poland, with its aerial photo
+draped over the terrain. The snow follows measured cloud microphysics rather than random sprites.
 
-- Diameters come from a lognormal distribution; the median and the spread are set with sliders.
-- Each particle falls at the terminal speed of its size and type: power laws v = a·D^b for snow
-  (Locatelli and Hobbs 1974) and the Atlas et al. (1973) fit for rain. A chart shows the size histogram and v(D).
-- The temperature sets the crystal habit from the Nakaya diagram (Magono and Lee 1966): plates, needles, hollow
-  columns, sectored plates, stellar dendrites. Above +1 °C the snow turns into rain, with large drops flattened as
-  measured by Pruppacher and Beard (1970).
-- Shaking stirs the fluid; particles relax back to their fall speed, faster fallers more slowly, as τ = v_t/g.
+## What is physical
 
-## Sources
+**Size distribution.** Particle diameters D are drawn from a lognormal distribution, the usual model for snowflake and
+raindrop sizes. The median D₀ and the spread σ of ln D are set with sliders, and a live histogram shows the particles
+currently in the globe.
+
+**Fall speed.** Every particle falls at the terminal velocity for its size and type:
+
+- snow, v = a·Dᵇ with D in mm and v in m/s, from the observations of Locatelli and Hobbs (1974):
+  dendrites a = 0.80, b = 0.16; plates (side planes) a = 0.82, b = 0.12; columns and needles a = 0.69, b = 0.41;
+- rain, v = 9.65 − 10.3·exp(−0.6·D), the fit of Atlas, Srivastava and Sekhon (1973).
+
+**Crystal habit from temperature.** The temperature slider picks the shape from the Nakaya diagram
+(Magono and Lee 1966): thin plates from 0 to −4 °C, needles to −6 °C, hollow columns to −10 °C, sectored plates to
+−12 °C, stellar dendrites from −12 to −16 °C, plates again to −22 °C and columns below. Above +1 °C the snow melts into
+rain.
+
+**Drop shape.** Large raindrops are flattened, with axis ratio 1.03 − 0.062·D (Pruppacher and Beard 1970).
+
+**How crystals fall.** Orientation depends on the Reynolds number Re = v·D/ν: below about 10 a crystal falls
+broadside-down, between 10 and 100 it swings and glides in a zigzag, above 100 it tumbles. Millimetre flakes are already
+in the tumbling range.
+
+**Response to shaking.** After a shake, particles relax back to terminal fall with a response time that grows with
+the fall speed, as τ = v_t/g. The stirred fluid is an ABC (Arnold–Beltrami–Childress) flow: divergence-free and
+chaotic, decaying with time.
+
+**Snow cover.** Landed flakes build up a cover in two layers. Fresh snow settles within about half a minute into packed
+snow and loses about 40% of its volume. Loose snow slides wherever it is steeper than the angle of repose (35°). A shake
+throws fresh snow back into the fluid; packed snow stays. Rain melts the cover.
+
+**Gravity.** Dragging turns the globe while gravity keeps pointing down the screen. Flakes fall towards the new
+"down", rest on the glass and slide along it, and fresh snow slides off a landscape tilted past the angle of repose.
+
+## What is scaled
+
+- A 3 mm flake is drawn at about 1/60 of the globe's diameter, so the flakes have their real size for a globe of about
+  18 cm. The landscape is a model at roughly 1:13 000 with relief exaggerated four times, as in a real snow globe.
+- Time runs about 50 times slower than in air, the job glycerine does in a real globe. All fall speeds keep their real
+  ratios.
+- The response time τ is slowed in the same spirit so the swirl stays visible.
+
+## Controls
+
+- Temperature, median diameter D₀, spread σ and number of particles: sliders in the panel.
+- Shake: button, space bar or double-click.
+- Turn the globe: drag. Zoom: scroll. "Stand it upright" returns it to vertical.
+- "Clear the snow" empties the cover. "Keep it snowing" switches between continuous snowfall and a classic globe that
+  only snows when shaken.
+
+## Data sources
 
 - Aerial photo: orthophotomap of [GUGiK](https://www.geoportal.gov.pl/) (Polish Head Office of Geodesy and
-  Cartography), WMS `PZGIK/ORTO/WMS/StandardResolution`, open data.
-- Elevation: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (Mapzen terrarium tiles).
-- Place location: [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/), © OpenStreetMap contributors.
-- 3D: [three.js](https://threejs.org/).
+  Cartography), WMS service `PZGIK/ORTO/WMS/StandardResolution`, open data.
+- Elevation: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (terrarium encoding), 136–173 m above
+  sea level in this area.
+- Location: [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/), © OpenStreetMap contributors.
 
-## How it was made
+Both rasters were downloaded once and are stored in `public/terrain/`; the page makes no requests to these services.
 
-Built in one session with Claude Code (model Claude Opus 5.5), from a short brief: physical snow globe, lognormal
-sizes, size-dependent fall speed, temperature-dependent crystal shapes, rain, and the Nowa Kaletka landscape.
-The terrain and photo were downloaded once and stored in `public/terrain/`. Tokens used: not recorded.
+## References
+
+- Atlas, D., Srivastava, R. C. and Sekhon, R. S. (1973). Doppler radar characteristics of precipitation at vertical
+  incidence. *Reviews of Geophysics*, 11(1), 1–35.
+- Libbrecht, K. G. (2005). The physics of snow crystals. *Reports on Progress in Physics*, 68(4), 855–895.
+- Locatelli, J. D. and Hobbs, P. V. (1974). Fall speeds and masses of solid precipitation particles. *Journal of
+  Geophysical Research*, 79(15), 2185–2197.
+- Magono, C. and Lee, C. W. (1966). Meteorological classification of natural snow crystals. *Journal of the Faculty
+  of Science, Hokkaido University*, Ser. 7, 2(4), 321–335.
+- Pruppacher, H. R. and Beard, K. V. (1970). A wind tunnel investigation of the internal circulation and shape of
+  water drops falling at terminal velocity in air. *Quarterly Journal of the Royal Meteorological Society*, 96(408),
+  247–256.
+
+## Built with
+
+[three.js](https://threejs.org/), TypeScript and Vite. Published on GitHub Pages by the workflow in
+`.github/workflows/pages.yml`.
 
 ```sh
 pnpm install
 pnpm dev      # http://localhost:5173/
-pnpm build
+pnpm build    # typecheck and build to dist/
 ```
+
+The physics is in `src/physics.ts` (habits, fall speeds, size distribution); the scene, particles and snow cover are in
+`src/main.ts`.
+
+## How it was made
+
+Designed by Katarzyna Nurowska (atmospheric physics, University of Warsaw), who set the physical assumptions and
+reviewed each version, and coded with Claude Code (model Claude Opus 5.5) in one session. Tokens used: not recorded.

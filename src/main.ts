@@ -30,8 +30,6 @@ if (app === null) throw new Error('Missing #app in index.html');
 app.innerHTML = `
   <canvas id="scene"></canvas>
   <aside id="panel">
-    <h1>Snow globe: Nowa Kaletka</h1>
-    <p class="sub">Warmia, Poland. Real terrain and aerial photo, 2.4 km across, relief ×${EXAGGERATION}. Drag to turn the globe, scroll to zoom.</p>
     <label for="temp">Temperature <output id="tempOut"></output></label>
     <input id="temp" type="range" min="-30" max="10" step="0.5" value="-14" />
     <p id="habit" class="habit"></p>
@@ -50,6 +48,7 @@ app.innerHTML = `
       <button id="upright" type="button" class="secondary">Stand it upright</button>
     </div>
     <p id="fill" class="fill"></p>
+    <p class="fill">Drag to turn the globe, scroll to zoom.</p>
     <canvas id="chart" width="270" height="170"></canvas>
     <p id="formula" class="formula"></p>
     <details>
@@ -107,6 +106,25 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+// Weak reflections, and a dark night sky behind the scene so the glass looks through to darkness
+// (a transparent background leaves the glass milky).
+scene.environmentIntensity = 0.35;
+{
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 512;
+  const g = c.getContext('2d');
+  if (g === null) throw new Error('No 2D context');
+  const grad = g.createRadialGradient(300, 180, 0, 256, 256, 420);
+  grad.addColorStop(0, '#2b3a5c');
+  grad.addColorStop(0.55, '#121a2c');
+  grad.addColorStop(1, '#070a12');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 512, 512);
+  const sky = new THREE.CanvasTexture(c);
+  sky.colorSpace = THREE.SRGBColorSpace;
+  scene.background = sky;
+}
 
 const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 50);
 camera.position.set(0.4, 0.55, 3.7);
