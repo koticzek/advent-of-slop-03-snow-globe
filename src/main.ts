@@ -47,7 +47,7 @@ app.innerHTML = `
       <button id="clear" type="button" class="secondary">Clear the snow</button>
     </div>
     <p id="fill" class="fill"></p>
-    <canvas id="chart" width="300" height="170"></canvas>
+    <canvas id="chart" width="270" height="170"></canvas>
     <p id="formula" class="formula"></p>
     <details>
       <summary>What is simulated</summary>
@@ -713,7 +713,7 @@ function drawChart(): void {
   const ctx = chart.getContext('2d');
   if (ctx === null) return;
   const dpr = Math.min(window.devicePixelRatio, 2);
-  const W = 300;
+  const W = 270;
   const H = 170;
   chart.width = W * dpr;
   chart.height = H * dpr;
@@ -725,8 +725,8 @@ function drawChart(): void {
   const median = Number(medianIn.value);
   const sigma = Number(sigmaIn.value);
   const dMax = Math.min(maxDiameter(info.habit), median * Math.exp(2.6 * sigma));
-  const L = 34;
-  const R = 34;
+  const L = 30;
+  const R = 44;
   const T = 10;
   const B = 28;
   const pw = W - L - R;
@@ -778,9 +778,14 @@ function drawChart(): void {
     const v = (s / 2) * vMax;
     ctx.fillText(v.toFixed(1), L + pw + 4, T + ph - (s / 2) * ph + 4);
   }
-  ctx.fillText('m/s', L + pw + 4, T + 8);
   ctx.save();
-  ctx.translate(14, T + ph / 2);
+  ctx.translate(W - 6, T + ph / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.fillText('fall speed (m/s)', 0, 0);
+  ctx.restore();
+  ctx.save();
+  ctx.translate(11, T + ph / 2);
   ctx.rotate(-Math.PI / 2);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#648FFF';
