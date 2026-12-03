@@ -10,7 +10,7 @@ const R_IN = 0.965; // inner radius of the glass, particles stay inside
 const R_T = 0.82; // radius of the landscape disc
 const FLOOR = -0.5; // lowest point of the landscape
 const SKIRT = -0.56; // bottom of the landscape block
-// Landscape: 2.4 km square around Nowa Kaletka, heights in metres above sea level.
+// Landscape: 2.4 km square of real terrain, heights in metres above sea level.
 const HALF_WIDTH_M = 1200;
 const H_MIN = 135.94;
 const H_MAX = 173.25;

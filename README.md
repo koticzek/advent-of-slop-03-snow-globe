@@ -3,8 +3,8 @@
 **Live:** https://koticzek.github.io/advent-of-slop-03-snow-globe/
 
 An interactive snow globe built for day 3 of [Advent of AI Slop](https://advent-of-slop.quesma.com) ("Snow globe").
-Inside the glass is a real landscape: a 2.4 km square around Nowa Kaletka in Warmia, Poland, with its aerial photo
-draped over the terrain. The snow follows measured cloud microphysics rather than random sprites.
+Inside the glass is a real landscape from northern Poland: a 2.4 km square of terrain with its aerial photo
+draped over it. The snow follows measured cloud microphysics rather than random sprites.
 
 ## What is physical
 
@@ -62,9 +62,7 @@ throws fresh snow back into the fluid; packed snow stays. Rain melts the cover.
 
 - Aerial photo: orthophotomap of [GUGiK](https://www.geoportal.gov.pl/) (Polish Head Office of Geodesy and
   Cartography), WMS service `PZGIK/ORTO/WMS/StandardResolution`, open data.
-- Elevation: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (terrarium encoding), 136–173 m above
-  sea level in this area.
-- Location: [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/), © OpenStreetMap contributors.
+- Elevation: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (terrarium encoding).
 
 Both rasters were downloaded once and are stored in `public/terrain/`; the page makes no requests to these services.
 
