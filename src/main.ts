@@ -18,7 +18,7 @@ const EXAGGERATION = 4;
 const M_TO_UNITS = R_T / HALF_WIDTH_M;
 
 // ---------- Display scaling ----------
-const SPEED_SCALE = 0.22; // scene units per second for 1 m/s of real fall speed
+const SPEED_SCALE = 0.12; // scene units per second for 1 m/s of real fall speed
 const SIZE_SCALE = { snow: 0.011, drop: 0.014 }; // scene units per mm of diameter
 const MAX_PARTICLES = 5000;
 
@@ -36,9 +36,9 @@ app.innerHTML = `
     <input id="temp" type="range" min="-30" max="10" step="0.5" value="-14" />
     <p id="habit" class="habit"></p>
     <label for="median">Median diameter D₀ <output id="medianOut"></output></label>
-    <input id="median" type="range" min="0.3" max="8" step="0.1" value="2.5" />
+    <input id="median" type="range" min="0.2" max="4" step="0.1" value="1.5" />
     <label for="sigma">Spread σ of ln D <output id="sigmaOut"></output></label>
-    <input id="sigma" type="range" min="0.1" max="1" step="0.05" value="0.45" />
+    <input id="sigma" type="range" min="0.1" max="0.6" step="0.05" value="0.3" />
     <label for="count">Particles <output id="countOut"></output></label>
     <input id="count" type="range" min="200" max="${MAX_PARTICLES}" step="100" value="2500" />
     <label class="check"><input id="keep" type="checkbox" checked /> Keep it snowing (new flakes fall from the top)</label>
@@ -190,7 +190,7 @@ const LOOSE = new Float32Array(SN * SN); // depth, scene units
 const PACKED = new Float32Array(SN * SN);
 const SETTLE_TIME = 25; // s, fresh snow turns into packed
 const COMPACTION = 0.6; // packed volume per unit of fresh volume
-const FLAKE_VOLUME = 3.5e-5; // scene units³ for a 2.5 mm flake, scales with D²
+const FLAKE_VOLUME = 1.2e-5; // scene units³ for a 2.5 mm flake, scales with D²
 
 function clampToDisc(x: number, z: number): [number, number] {
   const r = Math.hypot(x, z);
@@ -219,18 +219,60 @@ function surfaceAt(x: number, z: number): number {
 }
 
 // Spread a volume over the 3×3 cells around (x, z). Negative volume takes loose snow away.
-const W3 = [1, 2, 1, 2, 4, 2, 1, 2, 1].map((w) => w / 16);
+// Gaussian footprint over 7×7 cells, so single flakes do not make spikes.
+const KR = 3;
+const KERNEL: number[] = [];
+{
+  let sum = 0;
+  for (let b = -KR; b <= KR; b++) for (let a = -KR; a <= KR; a++) {
+    const w = Math.exp(-(a * a + b * b) / 4);
+    KERNEL.push(w);
+    sum += w;
+  }
+  for (let k = 0; k < KERNEL.length; k++) KERNEL[k] /= sum;
+}
 function addSnow(x: number, z: number, volume: number): void {
   [x, z] = clampToDisc(x, z);
   const ci = Math.floor((x + R_T) / CELL);
   const cj = Math.floor((z + R_T) / CELL);
   const dh = volume / (CELL * CELL);
-  for (let b = -1; b <= 1; b++) {
-    for (let a = -1; a <= 1; a++) {
+  for (let b = -KR; b <= KR; b++) {
+    for (let a = -KR; a <= KR; a++) {
       const i = Math.min(SN - 1, Math.max(0, ci + a));
       const j = Math.min(SN - 1, Math.max(0, cj + b));
       const k = j * SN + i;
-      LOOSE[k] = Math.max(0, LOOSE[k] + dh * W3[(b + 1) * 3 + a + 1]);
+      LOOSE[k] = Math.max(0, LOOSE[k] + dh * KERNEL[(b + KR) * (2 * KR + 1) + a + KR]);
+    }
+  }
+}
+
+// Ground height at the centre of each snow cell, for the angle of repose.
+const GROUND_C = new Float32Array(SN * SN);
+function computeGroundCells(): void {
+  for (let j = 0; j < SN; j++) {
+    for (let i = 0; i < SN; i++) GROUND_C[j * SN + i] = groundAt(-R_T + (i + 0.5) * CELL, -R_T + (j + 0.5) * CELL);
+  }
+}
+
+// Loose snow slides down wherever the snow surface is steeper than the angle of repose (about 35°).
+const MAX_STEP = Math.tan((35 * Math.PI) / 180) * CELL;
+function avalanche(): void {
+  for (let pass = 0; pass < 2; pass++) {
+    for (let j = 0; j < SN; j++) {
+      for (let i = 0; i < SN; i++) {
+        const k = j * SN + i;
+        for (const n of [i < SN - 1 ? k + 1 : -1, j < SN - 1 ? k + SN : -1]) {
+          if (n < 0) continue;
+          const hk = GROUND_C[k] + LOOSE[k] + PACKED[k];
+          const hn = GROUND_C[n] + LOOSE[n] + PACKED[n];
+          const excess = Math.abs(hk - hn) - MAX_STEP;
+          if (excess <= 0) continue;
+          const [hi, lo] = hk > hn ? [k, n] : [n, k];
+          const m = Math.min(excess / 2, LOOSE[hi]);
+          LOOSE[hi] -= m;
+          LOOSE[lo] += m;
+        }
+      }
     }
   }
 }
@@ -255,14 +297,27 @@ function evolveSnow(dt: number, raining: boolean): void {
       SMOOTH[k] = LOOSE[k] + Math.min(0.25, dt * 3) * ((n + m) / 4 - LOOSE[k]);
     }
   }
+  LOOSE.set(SMOOTH);
+  avalanche();
   for (let k = 0; k < SN * SN; k++) {
-    const moved = SMOOTH[k] * settle;
-    LOOSE[k] = (SMOOTH[k] - moved) * melt;
+    const moved = LOOSE[k] * settle;
+    LOOSE[k] = (LOOSE[k] - moved) * melt;
     PACKED[k] = (PACKED[k] + moved * COMPACTION) * melt;
   }
 }
 
 let snowMesh: THREE.Mesh | null = null;
+let snowWall: THREE.Mesh | null = null;
+const WALL_N = 256;
+const snowCoverMaterial = new THREE.MeshStandardMaterial({
+  vertexColors: true,
+  alphaTest: 0.5,
+  roughness: 0.85,
+  side: THREE.DoubleSide,
+});
+// Bluish, so the cover stands apart from the white falling flakes. Packed snow is a deeper blue.
+const FRESH_RGB = [0.74, 0.84, 0.98];
+const PACKED_RGB = [0.55, 0.67, 0.88];
 let snowXZ = new Float32Array(0);
 
 function buildSnowMesh(terrain: THREE.BufferGeometry): void {
@@ -280,9 +335,21 @@ function buildSnowMesh(terrain: THREE.BufferGeometry): void {
   snowMesh = new THREE.Mesh(
     geo,
     // Opaque with a cut-out edge: transparent objects would not show through the transmissive glass.
-    new THREE.MeshStandardMaterial({ vertexColors: true, alphaTest: 0.5, roughness: 0.85 }),
+    snowCoverMaterial,
   );
   scene.add(snowMesh);
+
+  // Side of the snow layer at the edge of the landscape.
+  const wall = new THREE.BufferGeometry();
+  wall.setAttribute('position', new THREE.Float32BufferAttribute(new Float32Array(6 * (WALL_N + 1)), 3));
+  const wc = new Float32Array(8 * (WALL_N + 1));
+  for (let v = 0; v < 2 * (WALL_N + 1); v++) wc.set([...PACKED_RGB, 1], 4 * v);
+  wall.setAttribute('color', new THREE.Float32BufferAttribute(wc, 4));
+  const widx: number[] = [];
+  for (let k = 0; k < WALL_N; k++) widx.push(2 * k, 2 * k + 2, 2 * k + 1, 2 * k + 1, 2 * k + 2, 2 * k + 3);
+  wall.setIndex(widx);
+  snowWall = new THREE.Mesh(wall, snowCoverMaterial);
+  scene.add(snowWall);
   updateSnowMesh();
 }
 
@@ -305,14 +372,29 @@ function updateSnowMesh(): void {
     // Fresh snow is bright white, packed snow a little grey-blue.
     const loose = looseAt(x, z);
     const fresh = s > 0 ? Math.min(1, loose / s) : 1;
-    ca[4 * v] = 0.84 + 0.16 * fresh;
-    ca[4 * v + 1] = 0.88 + 0.12 * fresh;
-    ca[4 * v + 2] = 0.96 + 0.04 * fresh;
+    ca[4 * v] = PACKED_RGB[0] + (FRESH_RGB[0] - PACKED_RGB[0]) * fresh;
+    ca[4 * v + 1] = PACKED_RGB[1] + (FRESH_RGB[1] - PACKED_RGB[1]) * fresh;
+    ca[4 * v + 2] = PACKED_RGB[2] + (FRESH_RGB[2] - PACKED_RGB[2]) * fresh;
     ca[4 * v + 3] = alpha;
   }
   posAttr.needsUpdate = true;
   colAttr.needsUpdate = true;
   snowMesh.geometry.computeVertexNormals();
+
+  if (snowWall !== null) {
+    const wp = snowWall.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const w = wp.array as Float32Array;
+    for (let k = 0; k <= WALL_N; k++) {
+      const t = (k / WALL_N) * Math.PI * 2;
+      const x = Math.cos(t) * R_T;
+      const z = Math.sin(t) * R_T;
+      const g = groundAt(x, z);
+      const top = snowAt(x, z) > 0.002 ? Math.min(ceilingAt(x, z), g + snowAt(x, z)) + 0.0015 : g;
+      w.set([x, top, z, x, g - 0.002, z], 6 * k);
+    }
+    wp.needsUpdate = true;
+    snowWall.geometry.computeVertexNormals();
+  }
 }
 
 // Share of the globe's air space already filled with snow (by height at the centre region).
@@ -361,6 +443,7 @@ function buildLandscape(orto: THREE.Texture): void {
   orto.colorSpace = THREE.SRGBColorSpace;
   orto.anisotropy = renderer.capabilities.getMaxAnisotropy();
   scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: orto, roughness: 0.95 })));
+  computeGroundCells();
   buildSnowMesh(geo);
 
   // Side wall of the landscape block.
