@@ -31,7 +31,7 @@ app.innerHTML = `
   <canvas id="scene"></canvas>
   <aside id="panel">
     <h1>Snow globe: Nowa Kaletka</h1>
-    <p class="sub">Warmia, Poland. Real terrain and aerial photo, 2.4 km across, relief ×${EXAGGERATION}.</p>
+    <p class="sub">Warmia, Poland. Real terrain and aerial photo, 2.4 km across, relief ×${EXAGGERATION}. Drag to turn the globe, scroll to zoom.</p>
     <label for="temp">Temperature <output id="tempOut"></output></label>
     <input id="temp" type="range" min="-30" max="10" step="0.5" value="-14" />
     <p id="habit" class="habit"></p>
@@ -45,6 +45,9 @@ app.innerHTML = `
     <div class="buttons">
       <button id="shake" type="button">Shake <kbd>space</kbd></button>
       <button id="clear" type="button" class="secondary">Clear the snow</button>
+    </div>
+    <div class="buttons">
+      <button id="upright" type="button" class="secondary">Stand it upright</button>
     </div>
     <p id="fill" class="fill"></p>
     <canvas id="chart" width="270" height="170"></canvas>
@@ -98,6 +101,8 @@ const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true,
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
@@ -108,16 +113,30 @@ camera.position.set(0.4, 0.55, 3.7);
 const controls = new OrbitControls(camera, canvas);
 controls.target.set(0, -0.2, 0);
 controls.enablePan = false;
+controls.enableRotate = false; // dragging turns the globe itself
 controls.enableDamping = true;
 controls.minDistance = 1.8;
 controls.maxDistance = 7;
 
-scene.add(new THREE.HemisphereLight('#dfe8ff', '#3a3226', 0.7));
-const sun = new THREE.DirectionalLight('#fff4e0', 1.8);
+scene.add(new THREE.HemisphereLight('#dfe8ff', '#3a3226', 0.45));
+const sun = new THREE.DirectionalLight('#fff4e0', 2.4);
 sun.position.set(2, 3, 1.5);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -1.2;
+sun.shadow.camera.right = 1.2;
+sun.shadow.camera.top = 1.2;
+sun.shadow.camera.bottom = -1.2;
+sun.shadow.camera.near = 1;
+sun.shadow.camera.far = 8;
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.01;
 scene.add(sun);
 
 // ---------- Glass and pedestal ----------
+// Everything that turns with the globe. Gravity stays pointing down the screen.
+const globe = new THREE.Group();
+scene.add(globe);
 const glass = new THREE.Mesh(
   new THREE.SphereGeometry(1, 96, 64),
   new THREE.MeshPhysicalMaterial({
@@ -132,19 +151,72 @@ const glass = new THREE.Mesh(
   }),
 );
 glass.renderOrder = 2;
-scene.add(glass);
+globe.add(glass);
 
-const wood = new THREE.MeshStandardMaterial({ color: '#3b2a20', roughness: 0.55, metalness: 0.05 });
-const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.98, 0.42, 96), wood);
+// Festive band around the base: red with green borders, white trees and stars.
+function festiveTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 2048;
+  c.height = 256;
+  const g = c.getContext('2d');
+  if (g === null) throw new Error('No 2D context');
+  g.fillStyle = '#b8232f';
+  g.fillRect(0, 0, c.width, c.height);
+  g.fillStyle = '#0f5b3a';
+  g.fillRect(0, 0, c.width, 46);
+  g.fillRect(0, 210, c.width, 46);
+  g.fillStyle = '#e2ab2f';
+  g.fillRect(0, 46, c.width, 6);
+  g.fillRect(0, 204, c.width, 6);
+  // Zigzag on the green borders.
+  g.strokeStyle = '#f6ecd6';
+  g.lineWidth = 4;
+  for (const y0 of [8, 218]) {
+    g.beginPath();
+    for (let x = 0; x <= c.width; x += 32) g.lineTo(x, y0 + ((x / 32) % 2 === 0 ? 0 : 28));
+    g.stroke();
+  }
+  // Trees and stars alternating on the red.
+  const n = 16;
+  for (let k = 0; k < n; k++) {
+    const cx = ((k + 0.5) / n) * c.width;
+    g.fillStyle = '#f6ecd6';
+    if (k % 2 === 0) {
+      for (let t = 0; t < 3; t++) {
+        g.beginPath();
+        g.moveTo(cx, 70 + t * 30);
+        g.lineTo(cx - 26 - t * 10, 110 + t * 30);
+        g.lineTo(cx + 26 + t * 10, 110 + t * 30);
+        g.fill();
+      }
+      g.fillRect(cx - 6, 170, 12, 18);
+    } else {
+      g.beginPath();
+      for (let p = 0; p < 10; p++) {
+        const r = p % 2 === 0 ? 40 : 16;
+        const a = -Math.PI / 2 + (p * Math.PI) / 5;
+        g.lineTo(cx + Math.cos(a) * r, 128 + Math.sin(a) * r);
+      }
+      g.fill();
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+const festive = new THREE.MeshStandardMaterial({ map: festiveTexture(), roughness: 0.5 });
+const baseTop = new THREE.MeshStandardMaterial({ color: '#0f5b3a', roughness: 0.5 });
+const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.98, 0.42, 96), [festive, baseTop, baseTop]);
 pedestal.position.y = -0.99;
-scene.add(pedestal);
+globe.add(pedestal);
 const rim = new THREE.Mesh(
   new THREE.TorusGeometry(0.66, 0.03, 16, 96),
   new THREE.MeshStandardMaterial({ color: '#c9a45c', metalness: 0.9, roughness: 0.3 }),
 );
 rim.rotation.x = Math.PI / 2;
 rim.position.y = -0.78;
-scene.add(rim);
+globe.add(rim);
 
 // Block under the landscape, following the inside of the glass.
 const earth = new THREE.MeshStandardMaterial({ color: '#4a3b2f', roughness: 0.9, side: THREE.DoubleSide });
@@ -154,7 +226,7 @@ const plug = new THREE.Mesh(
   earth,
 );
 plug.position.y = (SKIRT + plugBottom) / 2;
-scene.add(plug);
+globe.add(plug);
 
 // ---------- Landscape ----------
 let heights = new Float32Array(1);
@@ -337,7 +409,9 @@ function buildSnowMesh(terrain: THREE.BufferGeometry): void {
     // Opaque with a cut-out edge: transparent objects would not show through the transmissive glass.
     snowCoverMaterial,
   );
-  scene.add(snowMesh);
+  snowMesh.receiveShadow = true;
+  snowMesh.castShadow = true;
+  globe.add(snowMesh);
 
   // Side of the snow layer at the edge of the landscape.
   const wall = new THREE.BufferGeometry();
@@ -349,7 +423,7 @@ function buildSnowMesh(terrain: THREE.BufferGeometry): void {
   for (let k = 0; k < WALL_N; k++) widx.push(2 * k, 2 * k + 2, 2 * k + 1, 2 * k + 1, 2 * k + 2, 2 * k + 3);
   wall.setIndex(widx);
   snowWall = new THREE.Mesh(wall, snowCoverMaterial);
-  scene.add(snowWall);
+  globe.add(snowWall);
   updateSnowMesh();
 }
 
@@ -367,7 +441,9 @@ function updateSnowMesh(): void {
     const s = snowAt(x, z);
     const alpha = Math.min(1, s / 0.002);
     pa[3 * v] = x;
-    pa[3 * v + 1] = alpha > 0 ? Math.min(ceilingAt(x, z), g + s) + 0.0015 : g - 0.003;
+    // Small ripples in the snow, growing with its depth up to a few millimetres.
+    const ripple = (Math.sin(x * 61 + z * 23) * Math.cos(x * 19 - z * 67) + 0.5 * Math.sin(x * 140 + z * 97)) * Math.min(s, 0.01) * 0.35;
+    pa[3 * v + 1] = alpha > 0 ? Math.min(ceilingAt(x, z), g + s + ripple) + 0.0015 : g - 0.003;
     pa[3 * v + 2] = z;
     // Fresh snow is bright white, packed snow a little grey-blue.
     const loose = looseAt(x, z);
@@ -380,6 +456,14 @@ function updateSnowMesh(): void {
   posAttr.needsUpdate = true;
   colAttr.needsUpdate = true;
   snowMesh.geometry.computeVertexNormals();
+  // Steeper snow is a little darker, like a drift seen in low light.
+  const na = (snowMesh.geometry.getAttribute('normal') as THREE.BufferAttribute).array as Float32Array;
+  for (let v = 0; v < n; v++) {
+    const shade = 0.72 + 0.28 * na[3 * v + 1] * na[3 * v + 1];
+    ca[4 * v] *= shade;
+    ca[4 * v + 1] *= shade;
+    ca[4 * v + 2] *= shade;
+  }
 
   if (snowWall !== null) {
     const wp = snowWall.geometry.getAttribute('position') as THREE.BufferAttribute;
@@ -442,7 +526,10 @@ function buildLandscape(orto: THREE.Texture): void {
   geo.computeVertexNormals();
   orto.colorSpace = THREE.SRGBColorSpace;
   orto.anisotropy = renderer.capabilities.getMaxAnisotropy();
-  scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: orto, roughness: 0.95 })));
+  const land = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: orto, roughness: 0.95 }));
+  land.receiveShadow = true;
+  land.castShadow = true;
+  globe.add(land);
   computeGroundCells();
   buildSnowMesh(geo);
 
@@ -464,7 +551,7 @@ function buildLandscape(orto: THREE.Texture): void {
   sgeo.setAttribute('position', new THREE.Float32BufferAttribute(spos, 3));
   sgeo.setIndex(sidx);
   sgeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(sgeo, earth));
+  globe.add(new THREE.Mesh(sgeo, earth));
 }
 
 async function loadHeights(url: string): Promise<void> {
@@ -553,8 +640,9 @@ const dropMaterial = new THREE.MeshStandardMaterial({
 const particles = new THREE.InstancedMesh(shapes.dendrite, snowMaterial, MAX_PARTICLES);
 particles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 particles.frustumCulled = false;
+particles.castShadow = true;
 particles.count = 0;
-scene.add(particles);
+globe.add(particles);
 
 // ---------- Particle state ----------
 const P = new Float32Array(MAX_PARTICLES * 3); // position
@@ -566,6 +654,7 @@ const YAW = new Float32Array(MAX_PARTICLES);
 const LANDED = new Float32Array(MAX_PARTICLES); // time since landing, 0 = in the air
 const HIDDEN = new Uint8Array(MAX_PARTICLES); // 1 = part of the snow cover, waits for a shake
 const TILT = new Float32Array(MAX_PARTICLES); // tumbling angle
+const ON_GLASS = new Uint8Array(MAX_PARTICLES); // 1 = resting on the inside of the glass
 
 let info: HabitInfo = habitAt(-14);
 let count = 0;
@@ -578,13 +667,45 @@ function drawSize(i: number): void {
   VT[i] = fallSpeed(info, D[i]);
 }
 
-// Random point in the air: inside the glass and above the snow surface.
-function placeInAir(i: number, yMin: number): void {
+// Gravity in the globe's own frame: straight down the screen, whatever way the globe is turned.
+const GL = new THREE.Vector3(0, -1, 0);
+const UP = new THREE.Vector3(0, 1, 0);
+const Y_AXIS = new THREE.Vector3(0, 1, 0);
+const qAlign = new THREE.Quaternion();
+const qInv = new THREE.Quaternion();
+
+function updateGravity(): void {
+  qInv.copy(globe.quaternion).invert();
+  GL.set(0, -1, 0).applyQuaternion(qInv);
+  UP.copy(GL).negate();
+  qAlign.setFromUnitVectors(Y_AXIS, UP);
+}
+
+// New particle somewhere in the air. Upright, it starts over a point spread evenly over the whole
+// landscape, high in the globe, so the snow cover grows evenly. Turned, anywhere up along gravity.
+function placeInAir(i: number, upMin: number): void {
   for (let attempt = 0; attempt < 400; attempt++) {
-    const x = (Math.random() * 2 - 1) * R_IN;
-    const y = yMin + Math.random() * (R_IN - yMin);
-    const z = (Math.random() * 2 - 1) * R_IN;
-    if (x * x + y * y + z * z < (R_IN - 0.03) ** 2 && y > surfaceAt(x, z) + 0.05) {
+    let x: number;
+    let y: number;
+    let z: number;
+    if (UP.y > 0.95) {
+      const t = Math.random() * Math.PI * 2;
+      const r = R_T * Math.sqrt(Math.random());
+      x = Math.cos(t) * r;
+      z = Math.sin(t) * r;
+      const top = ceilingAt(x, z) - 0.03;
+      const bottom = Math.max(surfaceAt(x, z) + 0.05, Math.min(upMin, top - 0.1));
+      y = bottom + Math.random() * (top - bottom);
+    } else {
+      x = (Math.random() * 2 - 1) * R_IN;
+      y = (Math.random() * 2 - 1) * R_IN;
+      z = (Math.random() * 2 - 1) * R_IN;
+    }
+    if (
+      x * x + y * y + z * z < (R_IN - 0.03) ** 2 &&
+      (UP.y > 0.95 || x * UP.x + y * UP.y + z * UP.z > upMin) &&
+      y > surfaceAt(x, z) + 0.05
+    ) {
       setAir(i, x, y, z);
       return;
     }
@@ -597,11 +718,12 @@ function setAir(i: number, x: number, y: number, z: number): void {
   P[3 * i] = x;
   P[3 * i + 1] = y;
   P[3 * i + 2] = z;
-  V[3 * i] = 0;
-  V[3 * i + 1] = -VT[i] * SPEED_SCALE;
-  V[3 * i + 2] = 0;
+  V[3 * i] = GL.x * VT[i] * SPEED_SCALE;
+  V[3 * i + 1] = GL.y * VT[i] * SPEED_SCALE;
+  V[3 * i + 2] = GL.z * VT[i] * SPEED_SCALE;
   LANDED[i] = 0;
   HIDDEN[i] = 0;
+  ON_GLASS[i] = 0;
 }
 
 function initParticle(i: number): void {
@@ -620,34 +742,64 @@ function setCount(n: number): void {
 
 const flakeVolume = (d: number): number => FLAKE_VOLUME * (d / 2.5) ** 2;
 
+// Take a flake's worth of loose snow from a random spot and put particle i in the air above it.
+function liftLooseSnow(i: number): boolean {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const t = Math.random() * Math.PI * 2;
+    const r = R_T * Math.sqrt(Math.random());
+    const x = Math.cos(t) * r;
+    const z = Math.sin(t) * r;
+    const vol = flakeVolume(D[i]);
+    if (looseAt(x, z) * CELL * CELL > vol) {
+      addSnow(x, z, -vol);
+      setAir(i, x, surfaceAt(x, z) + 0.01, z);
+      return true;
+    }
+  }
+  return false;
+}
+
+// Turbulence after a shake: an ABC flow, divergence-free and chaotic, with no pull towards the glass.
+const abc = { a: 1, b: 1, c: 1, p1: 0, p2: 0, p3: 0 };
+function newTurbulence(): void {
+  abc.a = 0.5 + Math.random() * 0.5;
+  abc.b = 0.5 + Math.random() * 0.5;
+  abc.c = 0.5 + Math.random() * 0.5;
+  abc.p1 = Math.random() * 6.28;
+  abc.p2 = Math.random() * 6.28;
+  abc.p3 = Math.random() * 6.28;
+}
+
+function flow(x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector3 {
+  const k = 2.6;
+  const s = stir * 0.7;
+  return out.set(
+    s * (abc.a * Math.sin(k * z + abc.p1) + abc.c * Math.cos(k * y + abc.p2)),
+    s * (abc.b * Math.sin(k * x + abc.p3) + abc.a * Math.cos(k * z + abc.p1)),
+    s * (abc.c * Math.sin(k * y + abc.p2) + abc.b * Math.cos(k * x + abc.p3)),
+  );
+}
+
 // Shaking stirs the fluid and throws loose snow back up. Packed snow stays put.
 function shake(): void {
   stir = 1.4;
+  newTurbulence();
   const snowing = info.habit !== 'drop';
   for (let i = 0; i < count; i++) {
     const k = 3 * i;
-    if (LANDED[i] > 0 || HIDDEN[i] === 1 || (snowing && keepIn.checked && Math.random() < 0.35)) {
-      // Pick up this particle from a spot that still has loose snow, if there is one.
-      let lifted = false;
-      if (snowing) {
-        for (let attempt = 0; attempt < 6 && !lifted; attempt++) {
-          const t = Math.random() * Math.PI * 2;
-          const r = R_T * Math.sqrt(Math.random());
-          const x = Math.cos(t) * r;
-          const z = Math.sin(t) * r;
-          const vol = flakeVolume(D[i]);
-          if (looseAt(x, z) * CELL * CELL > vol) {
-            addSnow(x, z, -vol);
-            setAir(i, x, surfaceAt(x, z) + 0.01, z);
-            lifted = true;
-          }
-        }
+    const resting = LANDED[i] > 0 || HIDDEN[i] === 1;
+    if (resting || (snowing && keepIn.checked && Math.random() < 0.35)) {
+      const lifted = snowing && liftLooseSnow(i);
+      if (!lifted && resting) {
+        if (ON_GLASS[i] === 1) ON_GLASS[i] = 0;
+        else continue;
       }
-      if (!lifted && (LANDED[i] > 0 || HIDDEN[i] === 1)) continue;
     }
-    V[k] += (Math.random() - 0.5) * 1.2;
-    V[k + 1] += 0.4 + Math.random() * 1.1;
-    V[k + 2] += (Math.random() - 0.5) * 1.2;
+    LANDED[i] = 0;
+    const kick = 0.5 + Math.random() * 0.8;
+    V[k] += (Math.random() - 0.5) * 1.4 + UP.x * kick;
+    V[k + 1] += (Math.random() - 0.5) * 1.4 + UP.y * kick;
+    V[k + 2] += (Math.random() - 0.5) * 1.4 + UP.z * kick;
   }
 }
 
@@ -658,14 +810,22 @@ function clearSnow(): void {
   updateSnowMesh();
 }
 
-// Fluid stirred by shaking: rotation about the vertical axis plus an overturning ring,
-// rising in the middle and sinking along the glass. Decays when left alone.
-function flow(x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector3 {
-  const r2 = x * x + z * z;
-  const up = stir * 0.9 * (1 - (2 * r2) / 0.7);
-  const radial = stir * 0.6 * y;
-  const rr = Math.sqrt(r2) + 1e-6;
-  return out.set(-z * stir * 1.3 + (radial * x) / rr, up, x * stir * 1.3 + (radial * z) / rr);
+// Tilted past the angle of repose, fresh snow slides off the landscape and falls.
+const REPOSE_COS = Math.cos((35 * Math.PI) / 180);
+function shedSnow(dt: number): void {
+  if (UP.y > REPOSE_COS || info.habit === 'drop') return;
+  const rate = Math.min(1, (REPOSE_COS - UP.y) / REPOSE_COS);
+  let todo = Math.ceil(rate * 500 * dt);
+  // Use particles that are resting first, then some of those in the air.
+  for (let pass = 0; pass < 2 && todo > 0; pass++) {
+    for (let n = 0; n < count && todo > 0; n++) {
+      const i = Math.floor(Math.random() * count);
+      const resting = HIDDEN[i] === 1 || (LANDED[i] > 0 && ON_GLASS[i] === 0);
+      if (pass === 0 ? !resting : resting) continue;
+      if (liftLooseSnow(i)) todo--;
+      else return;
+    }
+  }
 }
 
 // Reynolds number of a falling particle in air (ν ≈ 1.4e-5 m²/s near −10 °C).
@@ -682,6 +842,8 @@ const ZERO = new THREE.Matrix4().makeScale(0, 0, 0);
 
 function step(dt: number, time: number): void {
   stir *= Math.exp(-dt / 2.5);
+  updateGravity();
+  shedSnow(dt);
   const isDrop = info.habit === 'drop';
   const keep = keepIn.checked;
   const size = isDrop ? SIZE_SCALE.drop : SIZE_SCALE.snow;
@@ -698,7 +860,32 @@ function step(dt: number, time: number): void {
     const swing = re < 10 ? 0.05 : re < 100 ? 0.05 + (0.55 * (re - 10)) / 90 : 0.6;
     const tumbling = re >= 100;
 
-    if (LANDED[i] > 0) {
+    if (ON_GLASS[i] === 1) {
+      // Resting on the inside of the glass: slide towards its lowest point, fall off when it turns away.
+      const r = Math.hypot(P[k], P[k + 1], P[k + 2]);
+      const nx = P[k] / r;
+      const ny = P[k + 1] / r;
+      const nz = P[k + 2] / r;
+      const gn = GL.x * nx + GL.y * ny + GL.z * nz;
+      if (gn < 0.2) {
+        ON_GLASS[i] = 0;
+        LANDED[i] = 0;
+      } else {
+        const slide = 0.12 * dt;
+        P[k] += (GL.x - gn * nx) * slide;
+        P[k + 1] += (GL.y - gn * ny) * slide;
+        P[k + 2] += (GL.z - gn * nz) * slide;
+        const r2 = Math.hypot(P[k], P[k + 1], P[k + 2]);
+        const rmax = R_IN - half;
+        P[k] *= rmax / r2;
+        P[k + 1] *= rmax / r2;
+        P[k + 2] *= rmax / r2;
+        if (P[k + 1] < surfaceAt(P[k], P[k + 2]) + half) {
+          ON_GLASS[i] = 0;
+          LANDED[i] = 1e-4;
+        }
+      }
+    } else if (LANDED[i] > 0) {
       LANDED[i] += dt;
       if (isDrop) {
         if (LANDED[i] > 0.15) placeInAir(i, 0.55);
@@ -714,12 +901,15 @@ function step(dt: number, time: number): void {
         }
       }
     } else {
-      // Relax towards flow + terminal fall. Real τ = v_t / g; slowed down for display.
+      // Relax towards flow + terminal fall along gravity. Real τ = v_t / g; slowed down for display.
       flow(P[k], P[k + 1], P[k + 2], tmp);
-      tmp.y -= VT[i] * SPEED_SCALE;
+      const vf = VT[i] * SPEED_SCALE;
+      tmp.x += GL.x * vf;
+      tmp.y += GL.y * vf;
+      tmp.z += GL.z * vf;
       if (!isDrop) {
         // Swinging crystals glide sideways in a zigzag.
-        const glide = swing * VT[i] * SPEED_SCALE * 0.5;
+        const glide = swing * vf * 0.5;
         tmp.x += Math.sin(time * 2.4 + PHASE[i]) * glide;
         tmp.z += Math.cos(time * 1.9 + PHASE[i]) * glide;
       }
@@ -732,7 +922,7 @@ function step(dt: number, time: number): void {
       P[k + 1] += V[k + 1] * dt;
       P[k + 2] += V[k + 2] * dt;
 
-      // Glass wall.
+      // Glass wall: bounce, or come to rest if gravity presses the particle against it.
       const r = Math.hypot(P[k], P[k + 1], P[k + 2]);
       const rmax = R_IN - half;
       if (r > rmax) {
@@ -748,6 +938,10 @@ function step(dt: number, time: number): void {
           V[k + 1] -= 1.3 * vn * ny;
           V[k + 2] -= 1.3 * vn * nz;
         }
+        if (GL.x * nx + GL.y * ny + GL.z * nz > 0.35 && stir < 0.3 && !isDrop) {
+          ON_GLASS[i] = 1;
+          LANDED[i] = 1e-4;
+        }
       }
 
       // Ground or snow surface: the particle lands when it gets there.
@@ -758,13 +952,14 @@ function step(dt: number, time: number): void {
         V[k + 1] = 0;
         V[k + 2] = 0;
         LANDED[i] = 1e-4;
+        ON_GLASS[i] = 0;
       }
     }
 
-    // Orientation and size.
+    // Orientation (relative to gravity) and size.
     const d = D[i] * size;
     if (isDrop) {
-      q.identity();
+      q.copy(qAlign);
       scl.set(d, d * dropAxisRatio(D[i]), d);
       if (LANDED[i] > 0) scl.multiplyScalar(Math.max(0.001, 1 - LANDED[i] / 0.15));
     } else {
@@ -778,10 +973,11 @@ function step(dt: number, time: number): void {
         } else {
           euler.set(Math.sin(time * 2.4 + PHASE[i]) * amp, YAW[i], Math.cos(time * 1.9 + PHASE[i]) * amp);
         }
+        q.setFromEuler(euler).premultiply(qAlign);
       } else {
         euler.set(0, YAW[i], 0);
+        q.setFromEuler(euler);
       }
-      q.setFromEuler(euler);
       scl.set(d, d, d);
     }
     pos.set(P[k], P[k + 1], P[k + 2]);
@@ -932,6 +1128,40 @@ window.addEventListener('keydown', (e) => {
 });
 canvas.addEventListener('dblclick', shake);
 
+// Drag to turn the globe. A quick turn also stirs the fluid.
+let dragging = false;
+let lastX = 0;
+let lastY = 0;
+let uprighting = false;
+const qTurn = new THREE.Quaternion();
+const camRight = new THREE.Vector3();
+const camUp = new THREE.Vector3();
+canvas.addEventListener('pointerdown', (e) => {
+  dragging = true;
+  uprighting = false;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  canvas.setPointerCapture(e.pointerId);
+});
+canvas.addEventListener('pointerup', () => (dragging = false));
+canvas.addEventListener('pointercancel', () => (dragging = false));
+canvas.addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX;
+  const dy = e.clientY - lastY;
+  lastX = e.clientX;
+  lastY = e.clientY;
+  camRight.setFromMatrixColumn(camera.matrixWorld, 0);
+  camUp.setFromMatrixColumn(camera.matrixWorld, 1);
+  qTurn.setFromAxisAngle(camUp, dx * 0.008);
+  globe.quaternion.premultiply(qTurn);
+  qTurn.setFromAxisAngle(camRight, dy * 0.008);
+  globe.quaternion.premultiply(qTurn);
+  stir = Math.min(1.4, stir + Math.hypot(dx, dy) * 0.004);
+});
+$('upright').addEventListener('click', () => (uprighting = true));
+const IDENTITY = new THREE.Quaternion();
+
 function resize(): void {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
@@ -961,6 +1191,13 @@ async function start(): Promise<void> {
   const fillOut = $('fill');
   renderer.setAnimationLoop(() => {
     const dt = Math.min(0.05, clock.getDelta());
+    if (uprighting) {
+      globe.quaternion.slerp(IDENTITY, 1 - Math.exp(-dt * 4));
+      if (globe.quaternion.angleTo(IDENTITY) < 0.002) {
+        globe.quaternion.identity();
+        uprighting = false;
+      }
+    }
     step(dt, clock.elapsedTime);
     snowTimer += dt;
     if (snowTimer > 0.15) {
