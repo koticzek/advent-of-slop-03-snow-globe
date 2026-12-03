@@ -1,4 +1,662 @@
-// The page starts here. This line only shows that it is published.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { dropAxisRatio, fallSpeed, habitAt, lognormal, maxDiameter, type Habit, type HabitInfo } from './physics';
+import './style.css';
+
+// ---------- Geometry of the globe ----------
+const R_IN = 0.965; // inner radius of the glass, particles stay inside
+const R_T = 0.82; // radius of the landscape disc
+const FLOOR = -0.5; // lowest point of the landscape
+const SKIRT = -0.56; // bottom of the landscape block
+// Landscape: 2.4 km square around Nowa Kaletka, heights in metres above sea level.
+const HALF_WIDTH_M = 1200;
+const H_MIN = 135.94;
+const H_MAX = 173.25;
+const EXAGGERATION = 4;
+const M_TO_UNITS = R_T / HALF_WIDTH_M;
+
+// ---------- Display scaling ----------
+const SPEED_SCALE = 0.22; // scene units per second for 1 m/s of real fall speed
+const SIZE_SCALE = { snow: 0.011, drop: 0.014 }; // scene units per mm of diameter
+const MAX_PARTICLES = 5000;
+
+const asset = (path: string): string => `${import.meta.env.BASE_URL}${path}`;
+
+// ---------- DOM ----------
 const app = document.querySelector<HTMLElement>('#app');
 if (app === null) throw new Error('Missing #app in index.html');
-app.textContent = 'Nothing here yet.';
+app.innerHTML = `
+  <canvas id="scene"></canvas>
+  <aside id="panel">
+    <h1>Snow globe: Nowa Kaletka</h1>
+    <p class="sub">Warmia, Poland. Real terrain and aerial photo, 2.4 km across, relief ×${EXAGGERATION}.</p>
+    <label for="temp">Temperature <output id="tempOut"></output></label>
+    <input id="temp" type="range" min="-30" max="10" step="0.5" value="-14" />
+    <p id="habit" class="habit"></p>
+    <label for="median">Median diameter D₀ <output id="medianOut"></output></label>
+    <input id="median" type="range" min="0.3" max="8" step="0.1" value="2.5" />
+    <label for="sigma">Spread σ of ln D <output id="sigmaOut"></output></label>
+    <input id="sigma" type="range" min="0.1" max="1" step="0.05" value="0.45" />
+    <label for="count">Particles <output id="countOut"></output></label>
+    <input id="count" type="range" min="200" max="${MAX_PARTICLES}" step="100" value="2500" />
+    <label class="check"><input id="keep" type="checkbox" checked /> Keep it falling (landed particles return to the top)</label>
+    <button id="shake" type="button">Shake the globe <kbd>space</kbd></button>
+    <canvas id="chart" width="300" height="170"></canvas>
+    <p id="formula" class="formula"></p>
+    <details>
+      <summary>What is simulated</summary>
+      <p>Diameters are drawn from a lognormal distribution. Each particle falls at the terminal speed of its size
+      and type: power laws v = a·D<sup>b</sup> measured for snow by Locatelli and Hobbs (1974), and the
+      Atlas et al. (1973) fit for rain. Big drops are flattened as observed by Pruppacher and Beard (1970).</p>
+      <p>The temperature picks the crystal habit from the Nakaya diagram (Magono and Lee 1966): plates near 0 °C,
+      needles and columns at −4 to −10 °C, dendrites at −12 to −16 °C. Above +1 °C the snow melts into rain.</p>
+      <p>Shaking stirs the fluid. Particles relax back to their fall speed with a response time that grows with
+      the fall speed, as τ = v<sub>t</sub>/g in the real atmosphere; here it is slowed down to be visible.
+      Speeds keep their real ratios, scaled by a common factor.</p>
+    </details>
+  </aside>
+`;
+
+const $ = <T extends HTMLElement>(id: string): T => {
+  const el = document.getElementById(id);
+  if (el === null) throw new Error(`Missing #${id}`);
+  return el as T;
+};
+// Show problems on the page, for browsers without WebGL.
+function showError(message: string): void {
+  const box = document.createElement('p');
+  box.className = 'error';
+  box.textContent = message;
+  $('panel').prepend(box);
+}
+window.addEventListener('error', (e) => showError(`Error: ${e.message}`));
+window.addEventListener('unhandledrejection', (e) => showError(`Error: ${String(e.reason)}`));
+if (!document.createElement('canvas').getContext('webgl2')) {
+  showError('This browser has WebGL 2 turned off or unavailable, so the globe cannot be drawn.');
+}
+
+const canvas = $<HTMLCanvasElement>('scene');
+const tempIn = $<HTMLInputElement>('temp');
+const medianIn = $<HTMLInputElement>('median');
+const sigmaIn = $<HTMLInputElement>('sigma');
+const countIn = $<HTMLInputElement>('count');
+const keepIn = $<HTMLInputElement>('keep');
+const chart = $<HTMLCanvasElement>('chart');
+
+// ---------- Renderer, scene, camera ----------
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(35, 1, 0.05, 50);
+camera.position.set(0.4, 0.55, 3.7);
+const controls = new OrbitControls(camera, canvas);
+controls.target.set(0, -0.2, 0);
+controls.enablePan = false;
+controls.enableDamping = true;
+controls.minDistance = 1.8;
+controls.maxDistance = 7;
+
+scene.add(new THREE.HemisphereLight('#dfe8ff', '#3a3226', 0.7));
+const sun = new THREE.DirectionalLight('#fff4e0', 1.8);
+sun.position.set(2, 3, 1.5);
+scene.add(sun);
+
+// ---------- Glass and pedestal ----------
+const glass = new THREE.Mesh(
+  new THREE.SphereGeometry(1, 96, 64),
+  new THREE.MeshPhysicalMaterial({
+    color: '#ffffff',
+    transmission: 1,
+    roughness: 0.03,
+    thickness: 0.06,
+    ior: 1.45,
+    clearcoat: 1,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 1.2,
+  }),
+);
+glass.renderOrder = 2;
+scene.add(glass);
+
+const wood = new THREE.MeshStandardMaterial({ color: '#3b2a20', roughness: 0.55, metalness: 0.05 });
+const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.64, 0.98, 0.42, 96), wood);
+pedestal.position.y = -0.99;
+scene.add(pedestal);
+const rim = new THREE.Mesh(
+  new THREE.TorusGeometry(0.66, 0.03, 16, 96),
+  new THREE.MeshStandardMaterial({ color: '#c9a45c', metalness: 0.9, roughness: 0.3 }),
+);
+rim.rotation.x = Math.PI / 2;
+rim.position.y = -0.78;
+scene.add(rim);
+
+// Block under the landscape, following the inside of the glass.
+const earth = new THREE.MeshStandardMaterial({ color: '#4a3b2f', roughness: 0.9, side: THREE.DoubleSide });
+const plugBottom = -0.8;
+const plug = new THREE.Mesh(
+  new THREE.CylinderGeometry(R_T, Math.sqrt(1 - plugBottom * plugBottom) - 0.01, SKIRT - plugBottom, 96),
+  earth,
+);
+plug.position.y = (SKIRT + plugBottom) / 2;
+scene.add(plug);
+
+// ---------- Landscape ----------
+let heights = new Float32Array(1);
+let hmapN = 1;
+
+// Ground height (scene units) under (x, z). Outside the disc it follows the edge.
+function groundAt(x: number, z: number): number {
+  const r = Math.hypot(x, z);
+  if (r > R_T) {
+    x *= R_T / r;
+    z *= R_T / r;
+  }
+  const fx = ((x / R_T + 1) / 2) * (hmapN - 1);
+  const fz = ((z / R_T + 1) / 2) * (hmapN - 1);
+  const i = Math.min(hmapN - 2, Math.max(0, Math.floor(fx)));
+  const j = Math.min(hmapN - 2, Math.max(0, Math.floor(fz)));
+  const tx = Math.min(1, Math.max(0, fx - i));
+  const tz = Math.min(1, Math.max(0, fz - j));
+  const h00 = heights[j * hmapN + i];
+  const h10 = heights[j * hmapN + i + 1];
+  const h01 = heights[(j + 1) * hmapN + i];
+  const h11 = heights[(j + 1) * hmapN + i + 1];
+  const h = (h00 * (1 - tx) + h10 * tx) * (1 - tz) + (h01 * (1 - tx) + h11 * tx) * tz;
+  return FLOOR + h * (H_MAX - H_MIN) * M_TO_UNITS * EXAGGERATION;
+}
+
+function buildLandscape(orto: THREE.Texture): void {
+  const n = 180;
+  const pos: number[] = [];
+  const uv: number[] = [];
+  const idx: number[] = [];
+  for (let j = 0; j <= n; j++) {
+    for (let i = 0; i <= n; i++) {
+      let x = (i / n) * 2 * R_T - R_T;
+      let z = (j / n) * 2 * R_T - R_T;
+      const r = Math.hypot(x, z);
+      if (r > R_T) {
+        x *= R_T / r;
+        z *= R_T / r;
+      }
+      pos.push(x, groundAt(x, z), z);
+      uv.push((x / R_T + 1) / 2, 1 - (z / R_T + 1) / 2);
+    }
+  }
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      const a = j * (n + 1) + i;
+      idx.push(a, a + n + 1, a + 1, a + 1, a + n + 1, a + n + 2);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  orto.colorSpace = THREE.SRGBColorSpace;
+  orto.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  scene.add(new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: orto, roughness: 0.95 })));
+
+  // Side wall of the landscape block.
+  const m = 256;
+  const spos: number[] = [];
+  const sidx: number[] = [];
+  for (let k = 0; k <= m; k++) {
+    const a = (k / m) * Math.PI * 2;
+    const x = Math.cos(a) * R_T;
+    const z = Math.sin(a) * R_T;
+    spos.push(x, groundAt(x, z), z, x, SKIRT, z);
+  }
+  for (let k = 0; k < m; k++) {
+    const a = 2 * k;
+    sidx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3);
+  }
+  const sgeo = new THREE.BufferGeometry();
+  sgeo.setAttribute('position', new THREE.Float32BufferAttribute(spos, 3));
+  sgeo.setIndex(sidx);
+  sgeo.computeVertexNormals();
+  scene.add(new THREE.Mesh(sgeo, earth));
+}
+
+async function loadHeights(url: string): Promise<void> {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = document.createElement('canvas');
+  c.width = img.width;
+  c.height = img.height;
+  const ctx = c.getContext('2d');
+  if (ctx === null) throw new Error('No 2D context');
+  ctx.drawImage(img, 0, 0);
+  const data = ctx.getImageData(0, 0, img.width, img.height).data;
+  hmapN = img.width;
+  heights = new Float32Array(img.width * img.height);
+  for (let k = 0; k < heights.length; k++) heights[k] = data[4 * k] / 255;
+}
+
+// ---------- Particle shapes (diameter 1) ----------
+function dendriteGeometry(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const bar = (len: number, width: number, cx: number, cz: number, angle: number): void => {
+    const g = new THREE.BoxGeometry(len, 0.03, width);
+    g.translate(len / 2, 0, 0);
+    g.rotateY(-angle);
+    g.translate(cx, 0, cz);
+    parts.push(g);
+  };
+  const branches: [number, number][] = [
+    [0.16, 0.15],
+    [0.27, 0.13],
+    [0.37, 0.09],
+    [0.45, 0.05],
+  ];
+  for (let k = 0; k < 6; k++) {
+    const a = (k * Math.PI) / 3;
+    bar(0.5, 0.05, 0, 0, a);
+    for (const [s, l] of branches) {
+      const cx = Math.cos(a) * s;
+      const cz = Math.sin(a) * s;
+      bar(l, 0.035, cx, cz, a + Math.PI / 3);
+      bar(l, 0.035, cx, cz, a - Math.PI / 3);
+    }
+  }
+  const merged = mergeGeometries(parts);
+  if (merged === null) throw new Error('Could not build the dendrite');
+  return merged;
+}
+
+function sectoredGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  for (let k = 0; k < 12; k++) {
+    const a = (k * Math.PI) / 6;
+    const r = k % 2 === 0 ? 0.5 : 0.3;
+    if (k === 0) shape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else shape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  const g = new THREE.ExtrudeGeometry(shape, { depth: 0.04, bevelEnabled: false });
+  g.translate(0, 0, -0.02);
+  g.rotateX(-Math.PI / 2);
+  return g;
+}
+
+const shapes: Record<Habit, THREE.BufferGeometry> = {
+  plate: new THREE.CylinderGeometry(0.5, 0.5, 0.05, 6),
+  sectored: sectoredGeometry(),
+  dendrite: dendriteGeometry(),
+  needle: new THREE.CylinderGeometry(0.03, 0.03, 1, 6).rotateZ(Math.PI / 2),
+  column: new THREE.CylinderGeometry(0.2, 0.2, 1, 6).rotateZ(Math.PI / 2),
+  drop: new THREE.SphereGeometry(0.5, 14, 10),
+};
+
+const snowMaterial = new THREE.MeshStandardMaterial({
+  color: '#f4f8ff',
+  emissive: '#9fb3d9',
+  emissiveIntensity: 0.3,
+  roughness: 0.35,
+});
+const dropMaterial = new THREE.MeshStandardMaterial({
+  color: '#c4dcff',
+  transparent: true,
+  opacity: 0.7,
+  roughness: 0.05,
+  metalness: 0.2,
+});
+
+const particles = new THREE.InstancedMesh(shapes.dendrite, snowMaterial, MAX_PARTICLES);
+particles.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+particles.frustumCulled = false;
+particles.count = 0;
+scene.add(particles);
+
+// ---------- Particle state ----------
+const P = new Float32Array(MAX_PARTICLES * 3); // position
+const V = new Float32Array(MAX_PARTICLES * 3); // velocity, scene units/s
+const D = new Float32Array(MAX_PARTICLES); // diameter, mm
+const VT = new Float32Array(MAX_PARTICLES); // terminal speed, m/s
+const PHASE = new Float32Array(MAX_PARTICLES);
+const YAW = new Float32Array(MAX_PARTICLES);
+const LANDED = new Float32Array(MAX_PARTICLES); // time since landing, 0 = in the air
+
+let info: HabitInfo = habitAt(-14);
+let count = 0;
+let stir = 0.7; // strength of the flow set up by shaking, scene units/s
+
+function drawSize(i: number): void {
+  const median = Number(medianIn.value);
+  const sigma = Number(sigmaIn.value);
+  D[i] = lognormal(median, sigma, maxDiameter(info.habit));
+  VT[i] = fallSpeed(info, D[i]);
+}
+
+// Random point in the air: inside the glass and above the ground.
+function placeInAir(i: number, yMin: number): void {
+  for (;;) {
+    const x = (Math.random() * 2 - 1) * R_IN;
+    const y = yMin + Math.random() * (R_IN - yMin);
+    const z = (Math.random() * 2 - 1) * R_IN;
+    if (x * x + y * y + z * z < (R_IN - 0.03) ** 2 && y > groundAt(x, z) + 0.05) {
+      P[3 * i] = x;
+      P[3 * i + 1] = y;
+      P[3 * i + 2] = z;
+      V[3 * i] = 0;
+      V[3 * i + 1] = -VT[i] * SPEED_SCALE;
+      V[3 * i + 2] = 0;
+      LANDED[i] = 0;
+      return;
+    }
+  }
+}
+
+function initParticle(i: number): void {
+  drawSize(i);
+  PHASE[i] = Math.random() * Math.PI * 2;
+  YAW[i] = Math.random() * Math.PI * 2;
+  placeInAir(i, FLOOR);
+}
+
+function setCount(n: number): void {
+  for (let i = count; i < n; i++) initParticle(i);
+  count = n;
+  particles.count = n;
+}
+
+function shake(): void {
+  stir = 1.4;
+  for (let i = 0; i < count; i++) {
+    V[3 * i] += (Math.random() - 0.5) * 1.2;
+    V[3 * i + 1] += 0.4 + Math.random() * 1.1;
+    V[3 * i + 2] += (Math.random() - 0.5) * 1.2;
+    if (LANDED[i] > 0) {
+      LANDED[i] = 0;
+      P[3 * i + 1] += 0.02;
+    }
+  }
+}
+
+// Fluid stirred by shaking: rotation about the vertical axis plus an overturning ring,
+// rising in the middle and sinking along the glass. Decays when left alone.
+function flow(x: number, y: number, z: number, out: THREE.Vector3): THREE.Vector3 {
+  const r2 = x * x + z * z;
+  const up = stir * 0.9 * (1 - (2 * r2) / 0.7);
+  const radial = stir * 0.6 * y;
+  const rr = Math.sqrt(r2) + 1e-6;
+  return out.set(-z * stir * 1.3 + (radial * x) / rr, up, x * stir * 1.3 + (radial * z) / rr);
+}
+
+// ---------- Simulation step ----------
+const tmp = new THREE.Vector3();
+const m4 = new THREE.Matrix4();
+const q = new THREE.Quaternion();
+const euler = new THREE.Euler();
+const pos = new THREE.Vector3();
+const scl = new THREE.Vector3();
+
+function step(dt: number, time: number): void {
+  stir *= Math.exp(-dt / 2.5);
+  const isDrop = info.habit === 'drop';
+  const planar = info.habit === 'plate' || info.habit === 'sectored' || info.habit === 'dendrite';
+  const keep = keepIn.checked;
+  const size = isDrop ? SIZE_SCALE.drop : SIZE_SCALE.snow;
+
+  for (let i = 0; i < count; i++) {
+    const k = 3 * i;
+    const half = (D[i] * size) / 2;
+
+    if (LANDED[i] > 0) {
+      LANDED[i] += dt;
+      const wait = isDrop ? 0.15 : 6;
+      if (keep && LANDED[i] > wait) {
+        drawSize(i);
+        placeInAir(i, 0.55);
+      }
+    } else {
+      // Relax towards flow + terminal fall. Real τ = v_t / g; slowed down for display.
+      flow(P[k], P[k + 1], P[k + 2], tmp);
+      tmp.y -= VT[i] * SPEED_SCALE;
+      if (planar) {
+        // Planar crystals glide and flutter sideways.
+        tmp.x += Math.sin(time * 1.7 + PHASE[i]) * 0.04;
+        tmp.z += Math.cos(time * 1.3 + PHASE[i]) * 0.04;
+      }
+      const tau = Math.min(2, 0.3 + 0.25 * VT[i]);
+      const a = Math.min(1, dt / tau);
+      V[k] += (tmp.x - V[k]) * a;
+      V[k + 1] += (tmp.y - V[k + 1]) * a;
+      V[k + 2] += (tmp.z - V[k + 2]) * a;
+      P[k] += V[k] * dt;
+      P[k + 1] += V[k + 1] * dt;
+      P[k + 2] += V[k + 2] * dt;
+
+      // Glass wall.
+      const r = Math.hypot(P[k], P[k + 1], P[k + 2]);
+      const rmax = R_IN - half;
+      if (r > rmax) {
+        const nx = P[k] / r;
+        const ny = P[k + 1] / r;
+        const nz = P[k + 2] / r;
+        P[k] = nx * rmax;
+        P[k + 1] = ny * rmax;
+        P[k + 2] = nz * rmax;
+        const vn = V[k] * nx + V[k + 1] * ny + V[k + 2] * nz;
+        if (vn > 0) {
+          V[k] -= 1.3 * vn * nx;
+          V[k + 1] -= 1.3 * vn * ny;
+          V[k + 2] -= 1.3 * vn * nz;
+        }
+      }
+
+      // Ground: the particle lands when it gets there.
+      const g = groundAt(P[k], P[k + 2]);
+      if (P[k + 1] < g + half * 0.3) {
+        P[k + 1] = g + (isDrop ? half * 0.3 : 0.003);
+        V[k] = 0;
+        V[k + 1] = 0;
+        V[k + 2] = 0;
+        LANDED[i] = 1e-4;
+      }
+    }
+
+    // Orientation and size.
+    const d = D[i] * size;
+    if (isDrop) {
+      q.identity();
+      scl.set(d, d * dropAxisRatio(D[i]), d);
+      if (LANDED[i] > 0) scl.multiplyScalar(Math.max(0.001, 1 - LANDED[i] / 0.15));
+    } else {
+      const air = LANDED[i] === 0;
+      const wobble = air ? 0.25 + Math.min(1.2, stir) : 0;
+      if (air) YAW[i] += dt * (0.6 + stir * 3) * (i % 2 === 0 ? 1 : -1);
+      euler.set(Math.sin(time * 2.1 + PHASE[i]) * wobble, YAW[i], Math.cos(time * 1.7 + PHASE[i]) * wobble);
+      q.setFromEuler(euler);
+      scl.set(d, d, d);
+    }
+    pos.set(P[k], P[k + 1], P[k + 2]);
+    m4.compose(pos, q, scl);
+    particles.setMatrixAt(i, m4);
+  }
+  particles.instanceMatrix.needsUpdate = true;
+}
+
+// ---------- Chart: size distribution and fall speed ----------
+function drawChart(): void {
+  const ctx = chart.getContext('2d');
+  if (ctx === null) return;
+  const dpr = Math.min(window.devicePixelRatio, 2);
+  const W = 300;
+  const H = 170;
+  chart.width = W * dpr;
+  chart.height = H * dpr;
+  chart.style.width = `${W}px`;
+  chart.style.height = `${H}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  const median = Number(medianIn.value);
+  const sigma = Number(sigmaIn.value);
+  const dMax = Math.min(maxDiameter(info.habit), median * Math.exp(2.6 * sigma));
+  const L = 34;
+  const R = 34;
+  const T = 10;
+  const B = 28;
+  const pw = W - L - R;
+  const ph = H - T - B;
+
+  // Histogram of the particles now in the globe.
+  const bins = 28;
+  const hist = new Array<number>(bins).fill(0);
+  for (let i = 0; i < count; i++) {
+    const b = Math.floor((D[i] / dMax) * bins);
+    if (b >= 0 && b < bins) hist[b]++;
+  }
+  const hmax = Math.max(1, ...hist);
+  ctx.fillStyle = '#648FFF';
+  for (let b = 0; b < bins; b++) {
+    const h = (hist[b] / hmax) * ph;
+    ctx.fillRect(L + (b / bins) * pw + 0.5, T + ph - h, pw / bins - 1, h);
+  }
+
+  // Fall speed curve.
+  const vMax = Math.max(0.5, fallSpeed(info, dMax) * 1.1);
+  ctx.strokeStyle = '#DC267F';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let s = 0; s <= 100; s++) {
+    const d = 0.05 + (s / 100) * (dMax - 0.05);
+    const x = L + (d / dMax) * pw;
+    const y = T + ph - (fallSpeed(info, d) / vMax) * ph;
+    if (s === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+
+  // Axes.
+  ctx.strokeStyle = '#8a93a6';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(L, T, pw, ph);
+  ctx.fillStyle = '#c9d1e0';
+  ctx.font = '11px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  for (let s = 0; s <= 4; s++) {
+    const d = (s / 4) * dMax;
+    ctx.fillText(d.toFixed(d < 10 ? 1 : 0), L + (s / 4) * pw, T + ph + 13);
+  }
+  ctx.fillText('diameter D (mm)', L + pw / 2, H - 2);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#DC267F';
+  for (let s = 0; s <= 2; s++) {
+    const v = (s / 2) * vMax;
+    ctx.fillText(v.toFixed(1), L + pw + 4, T + ph - (s / 2) * ph + 4);
+  }
+  ctx.fillText('m/s', L + pw + 4, T + 8);
+  ctx.save();
+  ctx.translate(14, T + ph / 2);
+  ctx.rotate(-Math.PI / 2);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#648FFF';
+  ctx.fillText('number', 0, 0);
+  ctx.restore();
+}
+
+// ---------- Controls ----------
+function updateLabels(): void {
+  const t = Number(tempIn.value);
+  $('tempOut').textContent = `${t > 0 ? '+' : ''}${t.toFixed(1)} °C`;
+  $('medianOut').textContent = `${Number(medianIn.value).toFixed(1)} mm`;
+  $('sigmaOut').textContent = Number(sigmaIn.value).toFixed(2);
+  $('countOut').textContent = countIn.value;
+  $('habit').textContent = info.label;
+  const median = Number(medianIn.value);
+  const formula =
+    info.habit === 'drop'
+      ? 'v = 9.65 − 10.3·exp(−0.6·D) m/s, Atlas et al. (1973)'
+      : `v = ${info.a.toFixed(2)}·D^${info.b.toFixed(2)} m/s, ${info.source}`;
+  $('formula').textContent = `${formula}. At D₀: ${fallSpeed(info, median).toFixed(2)} m/s.`;
+}
+
+function resampleAll(): void {
+  for (let i = 0; i < count; i++) drawSize(i);
+}
+
+tempIn.addEventListener('input', () => {
+  const next = habitAt(Number(tempIn.value));
+  const changed = next.habit !== info.habit || next.a !== info.a;
+  const meltOrFreeze = (next.habit === 'drop') !== (info.habit === 'drop');
+  info = next;
+  if (changed) {
+    particles.geometry = shapes[info.habit];
+    particles.material = info.habit === 'drop' ? dropMaterial : snowMaterial;
+    resampleAll();
+    if (meltOrFreeze) for (let i = 0; i < count; i++) if (LANDED[i] > 0) placeInAir(i, 0.55);
+  }
+  updateLabels();
+  drawChart();
+});
+for (const el of [medianIn, sigmaIn]) {
+  el.addEventListener('input', () => {
+    resampleAll();
+    updateLabels();
+    drawChart();
+  });
+}
+countIn.addEventListener('input', () => {
+  setCount(Number(countIn.value));
+  updateLabels();
+  drawChart();
+});
+$('shake').addEventListener('click', shake);
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && !(e.target instanceof HTMLInputElement)) {
+    e.preventDefault();
+    shake();
+  }
+});
+canvas.addEventListener('dblclick', shake);
+
+function resize(): void {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+
+// ---------- Start ----------
+async function start(): Promise<void> {
+  const [orto] = await Promise.all([
+    new THREE.TextureLoader().loadAsync(asset('terrain/orto.jpg')),
+    loadHeights(asset('terrain/height.png')),
+  ]);
+  buildLandscape(orto);
+  info = habitAt(Number(tempIn.value));
+  particles.geometry = shapes[info.habit];
+  setCount(Number(countIn.value));
+  updateLabels();
+  drawChart();
+  resize();
+
+  const clock = new THREE.Clock();
+  let chartTimer = 0;
+  renderer.setAnimationLoop(() => {
+    const dt = Math.min(0.05, clock.getDelta());
+    step(dt, clock.elapsedTime);
+    chartTimer += dt;
+    if (chartTimer > 1) {
+      chartTimer = 0;
+      drawChart();
+    }
+    controls.update();
+    renderer.render(scene, camera);
+  });
+}
+
+void start();

@@ -1,29 +1,32 @@
-# My Advent of AI Slop entry
+# Snow globe: Nowa Kaletka
 
-A template for [Advent of AI Slop](https://advent-of-slop.quesma.com): one small web page a day, 1 to 24 December
-2026, built with any AI tool and published on your own GitHub Pages. One copy of this template per day.
+Day 3 of [Advent of AI Slop](https://advent-of-slop.quesma.com), "Snow globe". Live page:
+https://koticzek.github.io/advent-of-slop-03-snow-globe/
 
-1. **Use this template** (the green button above) to make your own copy. Owner: you. Visibility: public. Name: the
-   one shown behind the day's door, such as `advent-of-slop-01-living-fishtank`.
-2. Switch on publishing, as below.
-3. Tell your coding agent what you want to build, and give it the instructions shown next to the day's idea.
+A glass snow globe holding the real landscape around Nowa Kaletka in Warmia, Poland: a 2.4 km square of aerial
+photo laid over the terrain (relief exaggerated four times). The particles inside follow cloud physics:
 
-## Publishing
+- Diameters come from a lognormal distribution; the median and the spread are set with sliders.
+- Each particle falls at the terminal speed of its size and type: power laws v = a·D^b for snow
+  (Locatelli and Hobbs 1974) and the Atlas et al. (1973) fit for rain. A chart shows the size histogram and v(D).
+- The temperature sets the crystal habit from the Nakaya diagram (Magono and Lee 1966): plates, needles, hollow
+  columns, sectored plates, stellar dendrites. Above +1 °C the snow turns into rain, with large drops flattened as
+  measured by Pruppacher and Beard (1970).
+- Shaking stirs the fluid; particles relax back to their fall speed, faster fallers more slowly, as τ = v_t/g.
 
-Every push to `main` publishes the page at `https://<you>.github.io/<repository>/`. GitHub needs it switched on
-once per repository:
+## Sources
 
-- **Settings > Pages > Source: GitHub Actions**
-- or, with the GitHub CLI: `gh api -X POST "repos/{owner}/{repo}/pages" -f build_type=workflow`
+- Aerial photo: orthophotomap of [GUGiK](https://www.geoportal.gov.pl/) (Polish Head Office of Geodesy and
+  Cartography), WMS `PZGIK/ORTO/WMS/StandardResolution`, open data.
+- Elevation: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/) (Mapzen terrarium tiles).
+- Place location: [OpenStreetMap Nominatim](https://nominatim.openstreetmap.org/), © OpenStreetMap contributors.
+- 3D: [three.js](https://threejs.org/).
 
-If a "Publish" run failed before that, open it in the **Actions** tab and press **Re-run all jobs**.
+## How it was made
 
-## More
-
-Step by step, from no GitHub account at all: [how to start](https://advent-of-slop.quesma.com/start/).
-
-It is Vite and TypeScript with pnpm, and a workflow that publishes every push to `main`. What you build is yours
-to choose. Details for you and your agent: [AGENTS.md](AGENTS.md).
+Built in one session with Claude Code (model Claude Opus 5.5), from a short brief: physical snow globe, lognormal
+sizes, size-dependent fall speed, temperature-dependent crystal shapes, rain, and the Nowa Kaletka landscape.
+The terrain and photo were downloaded once and stored in `public/terrain/`. Tokens used: not recorded.
 
 ```sh
 pnpm install
