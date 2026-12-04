@@ -33,6 +33,7 @@ app.innerHTML = `
     <button id="spinLeft" type="button" aria-label="Turn the globe left">◀</button>
     <button id="spinRight" type="button" aria-label="Turn the globe right">▶</button>
   </div>
+  <button id="panelToggle" type="button" aria-expanded="false">⚙ Settings</button>
   <aside id="panel">
     <label for="temp">Temperature <output id="tempOut"></output></label>
     <input id="temp" type="range" min="-30" max="10" step="0.5" value="-14" />
@@ -1207,31 +1208,48 @@ let uprighting = false;
 const qTurn = new THREE.Quaternion();
 const camRight = new THREE.Vector3();
 const camUp = new THREE.Vector3();
+// One finger or the mouse turns the globe; two fingers are a pinch to zoom and never turn it.
+const pointers = new Set<number>();
 canvas.addEventListener('pointerdown', (e) => {
-  dragging = true;
+  pointers.add(e.pointerId);
+  dragging = pointers.size === 1;
   uprighting = false;
   lastX = e.clientX;
   lastY = e.clientY;
   canvas.setPointerCapture(e.pointerId);
 });
-canvas.addEventListener('pointerup', () => (dragging = false));
-canvas.addEventListener('pointercancel', () => (dragging = false));
+const release = (e: PointerEvent): void => {
+  pointers.delete(e.pointerId);
+  dragging = false;
+};
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
 canvas.addEventListener('pointermove', (e) => {
-  if (!dragging) return;
+  if (!dragging || pointers.size !== 1) return;
   const dx = e.clientX - lastX;
   const dy = e.clientY - lastY;
   lastX = e.clientX;
   lastY = e.clientY;
   camRight.setFromMatrixColumn(camera.matrixWorld, 0);
   camUp.setFromMatrixColumn(camera.matrixWorld, 1);
-  qTurn.setFromAxisAngle(camUp, dx * 0.008);
+  const sens = e.pointerType === 'touch' ? 0.003 : 0.004; // radians per pixel
+  qTurn.setFromAxisAngle(camUp, dx * sens);
   globe.quaternion.premultiply(qTurn);
-  qTurn.setFromAxisAngle(camRight, dy * 0.008);
+  qTurn.setFromAxisAngle(camRight, dy * sens);
   globe.quaternion.premultiply(qTurn);
   if (stir < 0.05) newTurbulence(); // a fresh, random swirl for each new turn
-  stir = Math.min(1.4, stir + Math.hypot(dx, dy) * 0.004);
+  // Turning stirs the fluid only gently; a real shake is the button or the space bar.
+  stir = Math.min(0.6, stir + Math.hypot(dx, dy) * 0.0012);
 });
 $('upright').addEventListener('click', () => (uprighting = true));
+
+// On a phone the panel is a sheet that slides up from the bottom, hidden until asked for.
+const panelToggle = $<HTMLButtonElement>('panelToggle');
+panelToggle.addEventListener('click', () => {
+  const open = document.body.classList.toggle('panel-open');
+  panelToggle.textContent = open ? '✕ Close' : '⚙ Settings';
+  panelToggle.setAttribute('aria-expanded', String(open));
+});
 
 // Arrows turn the globe about the vertical, to look at it from another side. Gravity is unchanged.
 let spinLeft = 0; // radians still to turn
@@ -1248,12 +1266,21 @@ window.addEventListener('keydown', (e) => {
 });
 const IDENTITY = new THREE.Quaternion();
 
+// Fit the whole globe and its base on screen, also on a narrow portrait phone.
 function resize(): void {
   const w = canvas.clientWidth;
   const h = canvas.clientHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const narrow = w <= 720;
+  const halfH = narrow ? 1.3 : 1.15; // from the target: glass top to base bottom, with a margin
+  const halfW = 1.08;
+  const dist = Math.max(halfH / t, halfW / (t * camera.aspect)) + 0.4;
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  camera.position.copy(controls.target).addScaledVector(dir, dist);
+  controls.maxDistance = Math.max(7, dist * 1.5);
 }
 window.addEventListener('resize', resize);
 

@@ -130,14 +130,37 @@ summary {
   color: #e6ebf5;
 }
 
+#panelToggle {
+  display: none;
+}
+
 @media (max-width: 720px) {
+  /* The panel is a bottom sheet, closed until the Settings button opens it. */
   #panel {
     top: auto;
     bottom: 0;
     left: 0;
     width: 100%;
-    max-height: 42%;
-    border-radius: 10px 10px 0 0;
+    max-height: 55%;
+    border-radius: 12px 12px 0 0;
+    transform: translateY(105%);
+    transition: transform 0.25s ease;
+  }
+
+  body.panel-open #panel {
+    transform: translateY(0);
+  }
+
+  #panelToggle {
+    display: block;
+    position: absolute;
+    top: 10px;
+    left: 10px;
+    width: auto;
+    padding: 8px 12px;
+    z-index: 5;
+    background: rgba(58, 69, 96, 0.9);
+    font-size: 0.9rem;
   }
 }
 
@@ -194,6 +217,10 @@ button.secondary:hover {
 
 @media (max-width: 720px) {
   #spin {
-    bottom: calc(42% + 12px);
+    bottom: 16px;
+  }
+
+  body.panel-open #spin {
+    display: none;
   }
 }
