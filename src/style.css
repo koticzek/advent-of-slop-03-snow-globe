@@ -224,3 +224,28 @@ button.secondary:hover {
     display: none;
   }
 }
+
+#spin button.pill {
+  width: auto;
+  padding: 0 16px;
+  border-radius: 24px;
+  font-size: 0.95rem;
+}
+
+#spin button#shakeQuick {
+  background: rgba(120, 94, 240, 0.9);
+}
+
+.phone-only {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  #spin {
+    gap: 8px;
+  }
+
+  #spin .phone-only {
+    display: block;
+  }
+}

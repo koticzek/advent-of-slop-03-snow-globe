@@ -31,6 +31,8 @@ app.innerHTML = `
   <canvas id="scene"></canvas>
   <div id="spin">
     <button id="spinLeft" type="button" aria-label="Turn the globe left">◀</button>
+    <button id="shakeQuick" type="button" class="pill phone-only">Shake</button>
+    <button id="uprightQuick" type="button" class="pill phone-only">Upright</button>
     <button id="spinRight" type="button" aria-label="Turn the globe right">▶</button>
   </div>
   <button id="panelToggle" type="button" aria-expanded="false">⚙ Settings</button>
@@ -1242,6 +1244,8 @@ canvas.addEventListener('pointermove', (e) => {
   stir = Math.min(0.6, stir + Math.hypot(dx, dy) * 0.0012);
 });
 $('upright').addEventListener('click', () => (uprighting = true));
+$('uprightQuick').addEventListener('click', () => (uprighting = true));
+$('shakeQuick').addEventListener('click', shake);
 
 // On a phone the panel is a sheet that slides up from the bottom, hidden until asked for.
 const panelToggle = $<HTMLButtonElement>('panelToggle');
